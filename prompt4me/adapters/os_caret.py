@@ -67,15 +67,16 @@ def compute_window_composer_anchor(
     """Compute a smart prompt-box anchor centered in the lower composer region of a window."""
     safe_w = max(240, int(win_w))
     safe_h = max(180, int(win_h))
-    comp_w = min(680, max(320, int(safe_w * 0.72)))
+    scale = max(1.0, float(dpi_scale)) if physical_pixels else 1.0
+    comp_w = min(int(round(680 * scale)), max(int(round(320 * scale)), int(safe_w * 0.72)))
     comp_x = int(win_x) + (safe_w - comp_w) // 2
-    bottom_offset = 84 if is_terminal else 134
-    comp_y = int(win_y) + max(48, safe_h - bottom_offset)
+    bottom_offset = int(round((84 if is_terminal else 134) * scale))
+    comp_y = int(win_y) + max(int(round(48 * scale)), safe_h - bottom_offset)
     return AnchorRect(
         x=comp_x,
         y=comp_y,
         width=comp_w,
-        height=56,
+        height=int(round(56 * scale)),
         kind="window_composer",
         window_x=int(win_x),
         window_y=int(win_y),
@@ -254,8 +255,95 @@ class _WIN_GUITHREADINFO(ctypes.Structure):
 _UIA_LOCK = threading.Lock()
 _UIA_PROC: subprocess.Popen | None = None
 
+_WIN_DPI_LOCK = threading.Lock()
+_WIN_DPI_CHECKED = False
+_WIN_DPI_AWARE = False
+
+
+def _ensure_win_dpi_awareness(user32) -> bool:
+    """Enable Per-Monitor DPI awareness v2 on Windows and return actual awareness state."""
+    global _WIN_DPI_CHECKED, _WIN_DPI_AWARE
+    if _WIN_DPI_CHECKED:
+        return _WIN_DPI_AWARE
+    with _WIN_DPI_LOCK:
+        if _WIN_DPI_CHECKED:
+            return _WIN_DPI_AWARE
+        try:
+            fn_ctx = getattr(user32, "SetProcessDpiAwarenessContext", None)
+            if fn_ctx is not None:
+                fn_ctx.argtypes = [ctypes.c_void_p]
+                fn_ctx.restype = ctypes.c_int
+                # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 == -4
+                fn_ctx(ctypes.c_void_p(-4))
+        except Exception:
+            pass
+        try:
+            shcore = ctypes.WinDLL("shcore", use_last_error=True)
+            fn_sh = getattr(shcore, "SetProcessDpiAwareness", None)
+            if fn_sh is not None:
+                fn_sh.argtypes = [ctypes.c_int]
+                fn_sh.restype = ctypes.c_long
+                # PROCESS_PER_MONITOR_DPI_AWARE == 2
+                fn_sh(2)
+        except Exception:
+            try:
+                fn_old = getattr(user32, "SetProcessDPIAware", None)
+                if fn_old is not None:
+                    fn_old.argtypes = []
+                    fn_old.restype = ctypes.c_int
+                    fn_old()
+            except Exception:
+                pass
+
+        aware = False
+        try:
+            get_ctx = getattr(user32, "GetThreadDpiAwarenessContext", None)
+            from_ctx = getattr(user32, "GetAwarenessFromDpiAwarenessContext", None)
+            if get_ctx is not None and from_ctx is not None:
+                get_ctx.argtypes = []
+                get_ctx.restype = ctypes.c_void_p
+                from_ctx.argtypes = [ctypes.c_void_p]
+                from_ctx.restype = ctypes.c_int
+                aware = int(from_ctx(get_ctx()) or 0) != 0
+            else:
+                is_aware = getattr(user32, "IsProcessDPIAware", None)
+                if is_aware is not None:
+                    is_aware.argtypes = []
+                    is_aware.restype = ctypes.c_int
+                    aware = bool(is_aware())
+        except Exception:
+            try:
+                is_aware = getattr(user32, "IsProcessDPIAware", None)
+                if is_aware is not None:
+                    is_aware.argtypes = []
+                    is_aware.restype = ctypes.c_int
+                    aware = bool(is_aware())
+            except Exception:
+                aware = False
+
+        _WIN_DPI_AWARE = aware
+        _WIN_DPI_CHECKED = True
+        return aware
+
+
 _UIA_PS_SCRIPT = r"""
 $ErrorActionPreference = 'SilentlyContinue'
+try {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class P4mDpi {
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr ctx);
+  [DllImport("shcore.dll")] public static extern int SetProcessDpiAwareness(int awareness);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+}
+'@ | Out-Null
+  if (-not [P4mDpi]::SetProcessDpiAwarenessContext([IntPtr](-4))) {
+    try { [P4mDpi]::SetProcessDpiAwareness(2) | Out-Null } catch { [P4mDpi]::SetProcessDPIAware() | Out-Null }
+  }
+} catch {
+  try { [P4mDpi]::SetProcessDpiAwareness(2) | Out-Null } catch { try { [P4mDpi]::SetProcessDPIAware() | Out-Null } catch {} }
+}
 Add-Type -AssemblyName UIAutomationClient | Out-Null
 Add-Type -AssemblyName UIAutomationTypes | Out-Null
 while (($line = [Console]::In.ReadLine()) -ne $null) {
@@ -355,15 +443,22 @@ def _windows_anchor_from_apis(
     is_terminal: bool,
     user32,
     uia_query=None,
+    physical_pixels: bool = True,
 ) -> AnchorRect | None:
     """Testable Win32 anchor resolver (GetGUIThreadInfo caret -> UIA focused input -> window fallback)."""
     hwnd = ctypes.c_void_p(hwnd_int)
+    try:
+        is_iconic = getattr(user32, "IsIconic", None)
+        if is_iconic is not None and is_iconic(hwnd):
+            return None
+    except Exception:
+        pass
     wrect = _WIN_RECT()
     if not user32.GetWindowRect(hwnd, ctypes.byref(wrect)):
         return None
     wx, wy = int(wrect.left), int(wrect.top)
     ww, wh = int(wrect.right - wrect.left), int(wrect.bottom - wrect.top)
-    if ww <= 0 or wh <= 0:
+    if wx <= -30000 or wy <= -30000 or ww < 120 or wh < 80:
         return None
 
     dpi = 96
@@ -402,7 +497,7 @@ def _windows_anchor_from_apis(
                                 window_y=wy,
                                 window_w=ww,
                                 window_h=wh,
-                                physical_pixels=True,
+                                physical_pixels=physical_pixels,
                                 dpi_scale=dpi_scale,
                             )
     except Exception:
@@ -425,7 +520,7 @@ def _windows_anchor_from_apis(
                     window_y=wy,
                     window_w=ww,
                     window_h=wh,
-                    physical_pixels=True,
+                    physical_pixels=physical_pixels,
                     dpi_scale=dpi_scale,
                 )
     except Exception:
@@ -438,7 +533,7 @@ def _windows_anchor_from_apis(
         win_w=ww,
         win_h=wh,
         is_terminal=is_terminal,
-        physical_pixels=True,
+        physical_pixels=physical_pixels,
         dpi_scale=dpi_scale,
     )
 
@@ -456,11 +551,22 @@ def _windows_anchor(win: ActiveWindow) -> AnchorRect | None:
     user32.ClientToScreen.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WIN_POINT)]
     user32.ClientToScreen.restype = ctypes.c_int
     try:
+        user32.IsIconic.argtypes = [ctypes.c_void_p]
+        user32.IsIconic.restype = ctypes.c_int
+    except AttributeError:
+        pass
+    try:
         user32.GetDpiForWindow.argtypes = [ctypes.c_void_p]
         user32.GetDpiForWindow.restype = ctypes.c_uint32
     except AttributeError:
         pass
-    return _windows_anchor_from_apis(int(win.window_id), is_terminal=win.is_terminal, user32=user32)
+    is_dpi_aware = _ensure_win_dpi_awareness(user32)
+    return _windows_anchor_from_apis(
+        int(win.window_id),
+        is_terminal=win.is_terminal,
+        user32=user32,
+        physical_pixels=is_dpi_aware,
+    )
 
 
 def get_prompt_anchor(win: ActiveWindow | None) -> AnchorRect | None:

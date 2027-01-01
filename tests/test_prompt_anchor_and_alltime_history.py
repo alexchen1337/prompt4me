@@ -560,3 +560,129 @@ def test_agent_session_watcher_claude_code_and_codex_live_tail_and_passive_learn
     assert learned_by_src["claude_code"][2] == "nice, add a unit test and run pytest"
     assert learned_by_src["codex"][2] == "show git diff then ship it"
 
+
+def test_windows_anchor_dpi_scaling_and_minimized_guard():
+    phys = compute_window_composer_anchor(
+        win_x=0, win_y=0, win_w=1920, win_h=1080, is_terminal=False, physical_pixels=True, dpi_scale=1.5
+    )
+    logical = compute_window_composer_anchor(
+        win_x=0, win_y=0, win_w=1920, win_h=1080, is_terminal=False, physical_pixels=False, dpi_scale=1.5
+    )
+    assert phys.width == 1020
+    assert phys.height == 84
+    assert phys.y == 1080 - int(round(134 * 1.5))
+    assert logical.width == 680
+    assert logical.height == 56
+    assert logical.y == 1080 - 134
+
+    class FakeMinimizedUser32:
+        def __init__(self, *, iconic: bool = False, coords=(-32000, -32000, -31840, -31972)):
+            self.iconic = iconic
+            self.coords = coords
+
+        def IsIconic(self, _hwnd):
+            return 1 if self.iconic else 0
+
+        def GetWindowRect(self, _hwnd, rect_ptr):
+            r = rect_ptr._obj
+            r.left, r.top, r.right, r.bottom = self.coords
+            return 1
+
+        def GetDpiForWindow(self, _hwnd):
+            return 144
+
+        def GetWindowThreadProcessId(self, _hwnd, _pid_ptr):
+            return 0
+
+    assert _windows_anchor_from_apis(1, is_terminal=False, user32=FakeMinimizedUser32(iconic=True, coords=(0, 0, 1200, 800))) is None
+    assert _windows_anchor_from_apis(1, is_terminal=False, user32=FakeMinimizedUser32(iconic=False)) is None
+
+    unaware = _windows_anchor_from_apis(
+        2,
+        is_terminal=False,
+        user32=FakeMinimizedUser32(iconic=False, coords=(100, 80, 1300, 900)),
+        uia_query=lambda: None,
+        physical_pixels=False,
+    )
+    assert unaware is not None
+    assert unaware.physical_pixels is False
+    assert unaware.width == 680
+
+
+def test_windows_shell_chrome_filter():
+    from prompt4me.adapters.os_window import ActiveWindow, is_shell_chrome
+
+    assert is_shell_chrome(ActiveWindow("1", "", "explorer", "generic")) is True
+    assert is_shell_chrome(ActiveWindow("2", "Program Manager", "explorer", "generic")) is True
+    assert is_shell_chrome(ActiveWindow("3", "Taskbar", "explorer", "generic")) is True
+    assert is_shell_chrome(ActiveWindow("4", "Quick settings", "ShellExperienceHost", "generic")) is True
+    assert is_shell_chrome(ActiveWindow("5", "Start", "StartMenuExperienceHost", "generic")) is True
+    assert is_shell_chrome(ActiveWindow("6", "Documents", "explorer", "generic")) is False
+    assert is_shell_chrome(ActiveWindow("7", "ChatGPT", "chrome", "chatgpt")) is False
+
+
+def test_desktop_controller_tier0_broadcasts_final_flag():
+    import asyncio
+
+    from prompt4me.adapters.desktop_controller import DesktopController
+    from prompt4me.adapters.os_window import ActiveWindow
+    from prompt4me.schemas import ChatMessage, PredictionTelemetry, PredictResponse
+
+    events: list[tuple[str, dict]] = []
+    fake_win = ActiveWindow(
+        window_id="12345",
+        title="ChatGPT",
+        app_class="chrome",
+        surface="chatgpt",
+        is_terminal=False,
+        is_self=False,
+    )
+    tel = PredictionTelemetry(
+        model_id="qwen3-0.6b",
+        model_name="Qwen3 0.6B",
+        model_size_mb=378,
+        mobile_ram_mb=550,
+        latency_ms=2.1,
+        tier="instant",
+        engine_state="unavailable",
+    )
+    tier0_resp = PredictResponse(
+        primary="drop the wrapper and keep it flat",
+        alternates=["run pytest and show diff"],
+        surface="chatgpt",
+        profile_id="p1",
+        profile_name="Me",
+        telemetry=tel,
+        prediction_id="pred-t0",
+        tier="instant",
+    )
+
+    async def fake_llm(_req):
+        return tier0_resp
+
+    async def fake_broadcast(event, data):
+        events.append((event, data))
+
+    ctrl = DesktopController(
+        run_prediction=fake_llm,
+        run_instant_prediction=lambda _req, target_window_id=None: tier0_resp,
+        record_feedback=lambda **_kw: {},
+        broadcast=fake_broadcast,
+    )
+
+    async def _run():
+        with patch("prompt4me.adapters.desktop_controller.get_prompt_anchor", return_value=None):
+            await ctrl._predict_for_window(
+                win=fake_win,
+                messages=[ChatMessage(role="assistant", content="Added retry wrapper.")],
+                source_event="clipboard",
+            )
+
+    asyncio.run(_run())
+    drafts = [d for ev, d in events if ev == "desktop_draft"]
+    finals = [d for ev, d in events if ev == "desktop_prediction"]
+    assert len(drafts) == 1
+    assert drafts[0]["final"] is False
+    assert len(finals) == 1
+    assert finals[0]["tier"] == 0
+    assert finals[0]["final"] is True

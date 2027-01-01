@@ -288,6 +288,18 @@ class AgentSessionWatcher:
     def tracked_paths(self) -> dict[str, str | None]:
         return {s.source: (str(s.path) if s.path else None) for s in self._streams}
 
+    def read_latest_messages(self) -> tuple[str, list[ChatMessage]] | None:
+        best: tuple[float, str, list[ChatMessage]] | None = None
+        for st in self._streams:
+            if not any(m.role == "assistant" for m in st.messages):
+                continue
+            mt = float(st.last_mtime or 0.0)
+            if best is None or mt > best[0]:
+                best = (mt, st.source, list(st.messages))
+        if best is None:
+            return None
+        return best[1], best[2]
+
     async def start(
         self,
         *,

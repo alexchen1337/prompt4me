@@ -161,7 +161,7 @@ body {
 .strip[data-state="error"] {
   width: auto;
   min-width: 146px;
-  max-width: 300px;
+  max-width: 480px;
   border-radius: 999px;
 }
 
@@ -170,6 +170,17 @@ body {
   border-radius: 999px;
   opacity: 0.92;
   transform: translateY(0) scale(1);
+}
+
+.strip[data-state="idle"] .row-primary {
+  min-height: 40px;
+  padding: 7px 10px 7px 14px;
+}
+
+.strip[data-state="idle"] .hero-text {
+  font-size: 13px;
+  color: var(--ink-2);
+  white-space: nowrap;
 }
 
 .strip[data-state="injected"] .anchor-caret,

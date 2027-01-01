@@ -85,6 +85,29 @@ def is_sensitive_window(win: ActiveWindow | None) -> bool:
     return any(tok in blob for tok in _SENSITIVE_TOKENS)
 
 
+_SHELL_CHROME_CLASSES = (
+    "shellexperiencehost",
+    "startmenuexperiencehost",
+    "searchhost",
+    "searchapp",
+    "lockapp",
+    "shellhost",
+)
+
+
+def is_shell_chrome(win: ActiveWindow | None) -> bool:
+    """Return True for Windows taskbar, Start menu, search overlay, and lock screen chrome."""
+    if win is None:
+        return False
+    cls = (win.app_class or "").strip().lower()
+    if cls in _SHELL_CHROME_CLASSES:
+        return True
+    if cls == "explorer":
+        title = (win.title or "").strip().lower()
+        return title in ("", "program manager", "taskbar")
+    return False
+
+
 def classify_surface(title: str, app_class: str) -> tuple[SurfaceType, bool, bool]:
     """Classify an OS window into (surface, is_terminal, is_self)."""
     t = (title or "").lower()

@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld("p4mDesktop", {
   setFocusable: (focusable) => ipcRenderer.send("p4m:set-focusable", Boolean(focusable)),
   setSelectedChoice: (choice) => ipcRenderer.send("p4m:selected-choice", String(choice || "primary")),
   setHoverState: (hovered) => ipcRenderer.send("p4m:hover-state", Boolean(hovered)),
+  setAlwaysShowIdle: (enabled) => ipcRenderer.send("p4m:set-always-show-idle", Boolean(enabled)),
   dragStart: () => ipcRenderer.send("p4m:drag-start"),
   dragMove: () => ipcRenderer.send("p4m:drag-move"),
   dragEnd: () => ipcRenderer.send("p4m:drag-end"),
@@ -41,4 +42,7 @@ contextBridge.exposeInMainWorld("p4mDesktop", {
   onToggleSnooze: (cb) => ipcRenderer.on("p4m:toggle-snooze", () => cb()),
   onSystemResume: (cb) => ipcRenderer.on("p4m:system-resume", () => cb()),
   onShortcutConflicts: (cb) => ipcRenderer.on("p4m:shortcut-conflicts", (_e, list) => cb(list)),
+  onStartupReady: (cb) => ipcRenderer.on("p4m:startup-ready", () => cb()),
+  onShowIdle: (cb) => ipcRenderer.on("p4m:show-idle", () => cb()),
+  onToast: (cb) => ipcRenderer.on("p4m:toast", (_e, payload) => cb(payload || {})),
 });

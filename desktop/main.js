@@ -135,6 +135,20 @@ function activeDisplay() {
   }
 }
 
+function setPillBounds(win, x, y) {
+  if (!win || win.isDestroyed()) return;
+  const target = { x: Math.round(x), y: Math.round(y), width: PILL_WIDTH, height: PILL_HEIGHT };
+  win.setBounds(target);
+  if (process.platform === "win32") {
+    try {
+      const actual = win.getBounds();
+      if (Math.abs(actual.x - target.x) > 2 || Math.abs(actual.y - target.y) > 2) {
+        win.setBounds(target);
+      }
+    } catch (_) {}
+  }
+}
+
 function positionPillFallback(win) {
   if (!win || win.isDestroyed()) return;
   const wa = activeDisplay().workArea;
@@ -142,7 +156,7 @@ function positionPillFallback(win) {
   const y = snapTop
     ? Math.round(wa.y)
     : Math.round(wa.y + wa.height - PILL_HEIGHT - 10);
-  win.setBounds({ x, y, width: PILL_WIDTH, height: PILL_HEIGHT });
+  setPillBounds(win, x, y);
   win.webContents.send("p4m:edge", snapTop ? "top" : "bottom");
 }
 
@@ -161,13 +175,16 @@ function positionPillAtAnchor(win, anchor) {
   let display = activeDisplay();
   if (anchor.physical_pixels && process.platform === "win32") {
     try {
-      const dip = screen.screenToDipPoint({ x: Math.round(ax), y: Math.round(ay) });
-      display = screen.getDisplayNearestPoint(dip);
+      const p1 = screen.screenToDipPoint({ x: Math.round(ax), y: Math.round(ay) });
+      const p2 = screen.screenToDipPoint({ x: Math.round(ax + aw), y: Math.round(ay + ah) });
+      display = screen.getDisplayNearestPoint(p1);
       const sf = display.scaleFactor || 1;
-      ax = dip.x;
-      ay = dip.y;
-      aw = aw / sf;
-      ah = ah / sf;
+      const dw = p2.x - p1.x;
+      const dh = p2.y - p1.y;
+      ax = p1.x;
+      ay = p1.y;
+      aw = dw > 0 ? dw : aw / sf;
+      ah = dh > 0 ? dh : ah / sf;
     } catch (_) {
       display = activeDisplay();
     }
@@ -195,7 +212,7 @@ function positionPillAtAnchor(win, anchor) {
   x = Math.max(wa.x - 16, Math.min(wa.x + wa.width - PILL_WIDTH + 16, x));
   y = Math.max(wa.y - SHADOW_TOP + 2, Math.min(wa.y + wa.height - PILL_HEIGHT + SHADOW_BOTTOM - 2, y));
 
-  win.setBounds({ x, y, width: PILL_WIDTH, height: PILL_HEIGHT });
+  setPillBounds(win, x, y);
   win.webContents.send("p4m:edge", edge);
 }
 
@@ -329,6 +346,37 @@ function armTabShortcut(isTerminal, predictionId) {
   pillWindow?.webContents.send("p4m:tab-armed", Boolean(tabArmed));
 }
 
+function setAlwaysShowIdleMode(enabled) {
+  alwaysShowIdle = Boolean(enabled);
+  trayMenuRebuild?.();
+  if (!pillWindow || pillWindow.isDestroyed()) return;
+  if (alwaysShowIdle) {
+    positionPillFallback(pillWindow);
+    pillWindow.showInactive();
+    raisePill();
+    if (!tabArmed) {
+      pillWindow.webContents.send("p4m:show-idle");
+    }
+  } else if (!tabArmed) {
+    pillWindow.hide();
+  }
+}
+
+async function triggerCapture() {
+  sendFlash("capture");
+  const res = await daemonPost("/api/v1/desktop/capture", {});
+  if (res && res.ok === false && pillWindow && !pillWindow.isDestroyed()) {
+    positionPillFallback(pillWindow);
+    pillWindow.showInactive();
+    raisePill();
+    pillWindow.webContents.send("p4m:toast", {
+      message: res.error || "Copy any AI reply first, then press Ctrl+Alt+P",
+      isError: true,
+      durationMs: 3200,
+    });
+  }
+}
+
 function createPillWindow() {
   const winOpts = {
     width: PILL_WIDTH,
@@ -348,6 +396,7 @@ function createPillWindow() {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
+      backgroundThrottling: false,
       additionalArguments: [`--daemon-url=${DAEMON_URL}`],
     },
   };
@@ -365,27 +414,49 @@ function createPillWindow() {
   positionPillFallback(pillWindow);
   pillWindow.loadFile(path.join(__dirname, "pill.html"));
 
-  pillWindow.once("ready-to-show", () => {
-    if (pillWindow && !pillWindow.isDestroyed()) {
-      // Invisible by default until a predictive prompt is ready!
-      if (alwaysShowIdle) {
-        pillWindow.showInactive();
-        raisePill();
-      }
-      pillWindow.webContents.send("p4m:edge", "bottom");
-      if (shortcutConflicts.length) {
-        pillWindow.webContents.send("p4m:shortcut-conflicts", shortcutConflicts);
-      }
-      if (!IS_SOFTWARE_GL) {
-        try {
-          pillWindow.setIgnoreMouseEvents(true, { forward: true });
-        } catch (_) {}
-      }
+  let startupReadyDone = false;
+  const onStartupReady = () => {
+    if (startupReadyDone || !pillWindow || pillWindow.isDestroyed()) return;
+    startupReadyDone = true;
+    pillWindow.webContents.send("p4m:edge", "bottom");
+    if (shortcutConflicts.length) {
+      pillWindow.webContents.send("p4m:shortcut-conflicts", shortcutConflicts);
     }
-  });
+    if (!IS_SOFTWARE_GL) {
+      try {
+        pillWindow.setIgnoreMouseEvents(true, { forward: true });
+      } catch (_) {}
+    }
+    if (alwaysShowIdle) {
+      positionPillFallback(pillWindow);
+      pillWindow.showInactive();
+      raisePill();
+      pillWindow.webContents.send("p4m:show-idle");
+    } else if (process.env.PROMPT4ME_NO_STARTUP_TOAST !== "1") {
+      setTimeout(() => {
+        if (!pillWindow || pillWindow.isDestroyed()) return;
+        if (!pillWindow.isVisible() && !tabArmed) {
+          positionPillFallback(pillWindow);
+          pillWindow.showInactive();
+          raisePill();
+          pillWindow.webContents.send("p4m:startup-ready");
+        }
+      }, 120);
+    }
+  };
+
+  pillWindow.once("ready-to-show", onStartupReady);
+  pillWindow.webContents.once("did-finish-load", onStartupReady);
 
   pillWindow.on("show", raisePill);
-  pillWindow.on("hide", () => disarmTabShortcut());
+  pillWindow.on("hide", () => {
+    disarmTabShortcut();
+    if (!IS_SOFTWARE_GL && pillWindow && !pillWindow.isDestroyed()) {
+      try {
+        pillWindow.setIgnoreMouseEvents(true, { forward: true });
+      } catch (_) {}
+    }
+  });
   pillWindow.on("closed", () => {
     disarmTabShortcut();
     pillWindow = null;
@@ -427,7 +498,7 @@ function registerShortcuts() {
         daemonPost("/api/v1/desktop/accept", { choice: "alt_1", prediction_id: pid });
       }, 80);
     }],
-    ["CommandOrControl+Alt+P", () => { sendFlash("capture"); daemonPost("/api/v1/desktop/capture", {}); }],
+    ["CommandOrControl+Alt+P", () => { triggerCapture(); }],
     ["CommandOrControl+Alt+E", () => {
       disarmTabShortcut();
       pillWindow?.webContents.send("p4m:edit-inline");
@@ -442,6 +513,10 @@ function registerShortcuts() {
           disarmTabShortcut();
           pillWindow.hide();
         } else {
+          if (!tabArmed) {
+            positionPillFallback(pillWindow);
+            pillWindow.webContents.send("p4m:show-idle");
+          }
           pillWindow.showInactive();
           raisePill();
         }
@@ -461,7 +536,7 @@ function registerShortcuts() {
 function buildTrayMenu() {
   const mod = IS_MAC ? "⌘⌥" : "Ctrl+Alt+";
   return Menu.buildFromTemplate([
-    { label: `Predict Now (${mod}P)`, click: () => daemonPost("/api/v1/desktop/capture", {}) },
+    { label: `Predict Now (${mod}P)`, click: () => triggerCapture() },
     {
       label: "Tab to Autofill (Chat & IDE)",
       type: "checkbox",
@@ -476,15 +551,7 @@ function buildTrayMenu() {
       type: "checkbox",
       checked: alwaysShowIdle,
       click: (item) => {
-        alwaysShowIdle = Boolean(item.checked);
-        if (!pillWindow) return;
-        if (alwaysShowIdle) {
-          positionPillFallback(pillWindow);
-          pillWindow.showInactive();
-          raisePill();
-        } else if (!tabArmed) {
-          pillWindow.hide();
-        }
+        setAlwaysShowIdleMode(item.checked);
       },
     },
     { type: "separator" },
@@ -496,6 +563,10 @@ function buildTrayMenu() {
           disarmTabShortcut();
           pillWindow.hide();
         } else {
+          if (!tabArmed) {
+            positionPillFallback(pillWindow);
+            pillWindow.webContents.send("p4m:show-idle");
+          }
           pillWindow.showInactive();
           raisePill();
         }
@@ -523,7 +594,7 @@ function createTray() {
         disarmTabShortcut();
         pillWindow.hide();
       } else {
-        daemonPost("/api/v1/desktop/capture", {});
+        triggerCapture();
       }
     });
   } catch (_) {}
@@ -546,9 +617,18 @@ ipcMain.on("p4m:present-at-anchor", (_evt, payload) => {
 
 ipcMain.on("p4m:hide-pill", () => {
   disarmTabShortcut();
-  if (!alwaysShowIdle && pillWindow && !pillWindow.isDestroyed()) {
+  if (alwaysShowIdle && pillWindow && !pillWindow.isDestroyed()) {
+    positionPillFallback(pillWindow);
+    pillWindow.webContents.send("p4m:show-idle");
+    return;
+  }
+  if (pillWindow && !pillWindow.isDestroyed()) {
     pillWindow.hide();
   }
+});
+
+ipcMain.on("p4m:set-always-show-idle", (_evt, enabled) => {
+  setAlwaysShowIdleMode(enabled);
 });
 
 ipcMain.on("p4m:set-click-through", (_evt, ignore) => {

@@ -13,7 +13,7 @@ from .antigravity_watcher import AntigravityTranscriptWatcher
 from .os_caret import AnchorRect, get_prompt_anchor
 from .os_clipboard import ClipboardWatcher
 from .os_injector import InjectionResult, inject_text_into_window, undo_injection
-from .os_window import ActiveWindow, get_active_window, is_sensitive_window
+from .os_window import ActiveWindow, get_active_window, is_sensitive_window, is_shell_chrome
 from .tmux_watcher import TmuxPaneWatcher, capture_tmux_pane
 
 
@@ -183,7 +183,7 @@ class DesktopController:
         while self._running:
             try:
                 win = await asyncio.to_thread(get_active_window)
-                if win and not win.is_self:
+                if win and not win.is_self and not is_shell_chrome(win):
                     changed = (
                         self.last_target_window is None
                         or win.window_id != self.last_target_window.window_id
@@ -297,6 +297,7 @@ class DesktopController:
                     "scope": "desktop",
                     "request_seq": seq,
                     "tier": 0,
+                    "final": False,
                     "target_window_id": win_id,
                     "target_window": win.to_dict() if win else None,
                     "anchor": anchor_dict,
@@ -346,6 +347,7 @@ class DesktopController:
                     "scope": "desktop",
                     "request_seq": seq,
                     "tier": 1 if pred.tier == "llm" else 0,
+                    "final": True,
                     "target_window_id": win_id,
                     "target_window": win.to_dict() if win else None,
                     "anchor": anchor_dict,
@@ -511,6 +513,30 @@ class DesktopController:
             key = win.thread_key() if win else "clipboard:global"
             thread = self._append_thread_msg(key, "assistant", clip)
             pred = await self._predict_for_window(win=win, messages=list(thread), source_event="capture_clipboard")
+            if pred is not None:
+                return pred
+
+        agent_latest = await asyncio.to_thread(self.agent_watcher.read_latest_messages)
+        if agent_latest is not None:
+            src, msgs = agent_latest
+            surface: SurfaceType = "claude" if src == "claude_code" else "terminal"
+            pred = await self._predict_for_window(
+                win=win,
+                messages=msgs,
+                surface_override=surface,
+                source_event=f"capture_{src}",
+            )
+            if pred is not None:
+                return pred
+
+        ag_msgs = await asyncio.to_thread(self.antigravity_watcher.read_current_messages)
+        if ag_msgs:
+            pred = await self._predict_for_window(
+                win=win,
+                messages=ag_msgs,
+                surface_override="antigravity",
+                source_event="capture_antigravity",
+            )
             if pred is not None:
                 return pred
 

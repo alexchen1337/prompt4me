@@ -44,6 +44,7 @@
   let upgradeLocked = false;
   let isEditing = false;
   let snoozedUntil = 0;
+  let lastBootId = "";
   let lastSeq = -1;
   let lastTier = -1;
   let lastToastPredId = "";
@@ -57,6 +58,32 @@
   let wsRetryMs = 300;
   let wsTimer = null;
   let dragging = false;
+
+  function renderIdleState() {
+    clearTimeout(toastTimer);
+    clearTimeout(toastHardTimer);
+    clearTimeout(toastDelayTimer);
+    clearTimeout(hideTimer);
+    flightEndAt = 0;
+    els.flightPill?.classList.remove("flying");
+    els.shortcutPill?.classList.remove("key-pressed");
+    currentPrediction = null;
+    pendingTier1 = null;
+    isEditing = false;
+    resetInteractionState();
+    els.toastRail.hidden = true;
+    els.inlineEdit.hidden = true;
+    els.refinedBtn.hidden = true;
+    els.primaryBtn.hidden = false;
+    els.altsContainer.innerHTML = "";
+    els.metaHint.textContent = "";
+    els.primaryText.textContent = "prompt4me ready — copy an AI reply";
+    els.shortcutPill.className = "shortcut-pill";
+    els.shortcutPill.textContent = IS_MAC ? "⌘⌥P" : "Ctrl+Alt+P";
+    els.pill.classList.remove("exiting");
+    setState("idle");
+    els.pill.classList.add("visible");
+  }
 
   function setState(st) {
     els.pill.dataset.state = st;
@@ -227,7 +254,7 @@
     api?.setSelectedChoice(choice);
   }
 
-  function renderPrediction(pred, { tier = 1, isUpgrade = false, prevText = "", anchor = null, win = null } = {}) {
+  function renderPrediction(pred, { tier = 1, isUpgrade = false, isFinal = false, prevText = "", anchor = null, win = null } = {}) {
     clearTimeout(toastTimer);
     clearTimeout(toastHardTimer);
     clearTimeout(toastDelayTimer);
@@ -297,7 +324,7 @@
       els.altsContainer.appendChild(btn);
     });
 
-    setState(tier === 0 ? "drafting" : "active");
+    setState(tier === 0 && !isFinal ? "drafting" : "active");
 
     // Pop the sleek bar directly ABOVE the active prompt box and arm Tab (except terminals)!
     api?.presentAtAnchor({
@@ -309,7 +336,7 @@
     });
   }
 
-  function handleIncomingPrediction(data, tierNum) {
+  function handleIncomingPrediction(data, tierNum, { isFinal = false } = {}) {
     if (!data || !data.prediction) return;
     if (data.scope && data.scope !== "desktop") return;
     if (snoozedUntil > Date.now() / 1000 && data.source_event !== "undo") return;
@@ -322,6 +349,14 @@
     }
     if (data.anchor) {
       lastAnchor = data.anchor;
+    }
+
+    if (isFinal && seq === lastSeq && currentPrediction && data.prediction.primary === currentPrediction.primary) {
+      currentPrediction = data.prediction;
+      els.metaHint.textContent = formatSpeedMeta(data.prediction.telemetry);
+      lastTier = Math.max(lastTier, tierNum);
+      setState("active");
+      return;
     }
 
     const isSameSeqUpgrade = seq === lastSeq && tierNum === 1 && lastTier === 0 && currentPrediction;
@@ -338,6 +373,7 @@
     renderPrediction(data.prediction, {
       tier: tierNum,
       isUpgrade: Boolean(isSameSeqUpgrade),
+      isFinal,
       prevText,
       anchor: data.anchor || lastAnchor,
       win: data.target_window || activeWindow,
@@ -478,6 +514,11 @@
       const { event, data } = msg || {};
 
       if (event === "hello") {
+        if (data.boot_id && data.boot_id !== lastBootId) {
+          lastBootId = data.boot_id;
+          lastSeq = -1;
+          lastTier = -1;
+        }
         if (data.active_window) {
           activeWindow = data.active_window;
           syncTheme(data.active_window);
@@ -494,9 +535,9 @@
       } else if (event === "desktop_hide") {
         dissolveAndHide();
       } else if (event === "desktop_draft") {
-        handleIncomingPrediction(data, 0);
+        handleIncomingPrediction(data, 0, { isFinal: Boolean(data.final) });
       } else if (event === "desktop_prediction") {
-        handleIncomingPrediction(data, data.tier === 1 ? 1 : 0);
+        handleIncomingPrediction(data, data.tier === 1 ? 1 : 0, { isFinal: data.final !== false });
       } else if (event === "injected") {
         handleInjected(data);
       } else if (event === "snooze_changed") {
@@ -568,14 +609,34 @@
 
   const currentChoiceKey = () => (selectedIndex === 0 ? "primary" : `alt_${selectedIndex - 1}`);
 
-  // 1-click autofill on primary text OR keycap (uses currently cycled choice)
-  els.primaryBtn.addEventListener("click", () => doAccept(currentChoiceKey()));
-  els.shortcutPill.addEventListener("click", () => doAccept(currentChoiceKey()));
+  async function triggerIdleCapture() {
+    if (!api) return;
+    const res = await api.capture();
+    if (res && res.ok === false) {
+      showToast(res.error || "Copy any AI reply first", { isError: true, durationMs: 3000 });
+    }
+  }
+
+  // 1-click autofill on primary text OR keycap (uses currently cycled choice, or captures when idle)
+  els.primaryBtn.addEventListener("click", () => {
+    if (!currentPrediction) {
+      triggerIdleCapture();
+      return;
+    }
+    doAccept(currentChoiceKey());
+  });
+  els.shortcutPill.addEventListener("click", () => {
+    if (!currentPrediction) {
+      triggerIdleCapture();
+      return;
+    }
+    doAccept(currentChoiceKey());
+  });
   els.voiceBtn.addEventListener("click", cycleVoice);
   els.refinedBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     if (pendingTier1) {
-      renderPrediction(pendingTier1, { tier: 1, isUpgrade: true, prevText: currentPrediction?.primary || "" });
+      renderPrediction(pendingTier1, { tier: 1, isUpgrade: true, isFinal: true, prevText: currentPrediction?.primary || "" });
     }
   });
   els.refreshBtn.addEventListener("click", async (e) => {
@@ -644,6 +705,26 @@
     api.onSystemResume(() => connectWs());
     api.onShortcutConflicts((list) => {
       if (list && list.length) showToast(`Hotkey busy: ${list[0]}`, { isError: true, durationMs: 3600 });
+    });
+    api.onStartupReady?.(() => {
+      if (currentPrediction) return;
+      showToast(`prompt4me ready · Copy a reply or ${IS_MAC ? "⌘⌥P" : "Ctrl+Alt+P"}`, {
+        actionLabel: "Pin bar",
+        onAction: () => api.setAlwaysShowIdle?.(true),
+        durationMs: 3600,
+      });
+    });
+    api.onShowIdle?.(() => {
+      if (!currentPrediction && els.pill.dataset.state !== "injected" && els.pill.dataset.state !== "error") {
+        renderIdleState();
+      }
+    });
+    api.onToast?.((payload) => {
+      if (currentPrediction) return;
+      showToast(payload?.message || "", {
+        isError: Boolean(payload?.isError),
+        durationMs: Number(payload?.durationMs) || 3000,
+      });
     });
   }
 

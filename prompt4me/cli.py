@@ -439,6 +439,22 @@ def _cmd_desktop(args: argparse.Namespace) -> int:
                 r = client.get(f"{daemon_url}/api/v1/health")
                 if r.status_code == 200 and "engine" in r.json():
                     print(f"[prompt4me] Attached to running daemon at {daemon_url}", flush=True)
+                    try:
+                        st = client.get(f"{daemon_url}/api/v1/desktop/status").json()
+                        if not st.get("running"):
+                            client.post(
+                                f"{daemon_url}/api/v1/desktop/watchers",
+                                json={
+                                    "clipboard": True,
+                                    "tmux": True,
+                                    "antigravity_enabled": True,
+                                    "agent_logs": True,
+                                },
+                                timeout=3.0,
+                            )
+                            print("[prompt4me] Enabled desktop watchers on running daemon.", flush=True)
+                    except Exception:
+                        pass
                 else:
                     print(f"[prompt4me] Port {port} is already used by another app. Retry with --port 47825.", file=sys.stderr)
                     return 1
@@ -471,12 +487,31 @@ def _cmd_desktop(args: argparse.Namespace) -> int:
                 print("[prompt4me] Daemon failed to become ready. Run `prompt4me doctor`.", file=sys.stderr)
                 return 1
 
+        always_show = bool(getattr(args, "always_show", False))
+        mod = "Cmd+Option+" if sys.platform == "darwin" else "Ctrl+Alt+"
         print("[prompt4me] Launching always-on-top floating pill...", flush=True)
+        if always_show:
+            print(f"[prompt4me] Idle bar pinned (--always-show). Press {mod}P to predict or {mod}H to toggle.", flush=True)
+        else:
+            print(
+                f"[prompt4me] Prompt-anchored bar auto-hides between turns — look for the system tray icon "
+                f"(startup toast appears briefly). Copy any AI reply, press {mod}P to predict, {mod}H to show/hide, "
+                "or pass --always-show to keep it pinned.",
+                flush=True,
+            )
         pill_env = env.copy()
         pill_env["PROMPT4ME_DAEMON_URL"] = daemon_url
+        if always_show:
+            pill_env["PROMPT4ME_ALWAYS_SHOW_IDLE"] = "1"
         pill_proc = subprocess.Popen(electron_cmd, cwd=str(desktop_dir), env=pill_env)
         _attach_win_job(pill_proc)
-        return pill_proc.wait()
+        rc = pill_proc.wait()
+        if rc != 0:
+            print(
+                f"[prompt4me] Floating bar exited with code {rc}. Run `prompt4me doctor` or reinstall Electron in desktop/.",
+                file=sys.stderr,
+            )
+        return rc
     except KeyboardInterrupt:
         return 0
     finally:
@@ -524,6 +559,7 @@ def main(argv: list[str] | None = None) -> int:
     p_desk.add_argument("--port", type=int, default=None)
     p_desk.add_argument("--model", default=None)
     p_desk.add_argument("--transcript", default=None)
+    p_desk.add_argument("--always-show", action="store_true", help="Keep the compact idle bar pinned at the bottom between turns.")
     p_desk.set_defaults(func=_cmd_desktop)
 
     p_doc = sub.add_parser("doctor", help="Diagnose runtime, models, Electron, ports, and local AI histories.")
