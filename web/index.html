@@ -1,22 +1,22 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>prompt4me — Local Follow-Up Prompt Predictor</title>
   <meta name="description" content="Open-source, zero-API-key follow-up prompt prediction powered by ultra-lightweight local LLMs across Antigravity, ChatGPT, Claude, Terminal, and Mobile." />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="app-shell" id="appShell">
+  <div class="app-shell inspector-collapsed" id="appShell">
+    <!-- Mobile/Compact Backdrop -->
+    <div class="drawer-scrim" id="drawerScrim" hidden></div>
+
     <!-- Left Sidebar -->
     <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
       <div class="brand-row">
         <div class="brand-mark" aria-hidden="true">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
             <path d="M5 12h14" />
             <path d="M13 6l6 6-6 6" />
           </svg>
@@ -28,61 +28,88 @@
             <span id="engineStatusText">Connecting…</span>
           </span>
         </div>
+        <button type="button" class="icon-btn-quiet theme-toggle-btn" id="themeToggleBtn" title="Toggle light / dark theme" aria-label="Toggle theme">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M13.2 9.9A5.4 5.4 0 1 1 6.1 2.8a4.3 4.3 0 0 0 7.1 7.1Z"/>
+          </svg>
+        </button>
       </div>
 
       <div class="sidebar-section">
         <div class="section-label">Host Surface</div>
         <nav class="surface-list" id="surfaceNav" aria-label="Host AI surface">
           <button type="button" class="surface-btn active" data-surface="antigravity" id="surfaceBtnAntigravity">
-            <span class="surface-glyph">AG</span>
+            <span class="surface-glyph" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="M12 12l8-4.5M12 12v9M12 12 4 7.5"/>
+              </svg>
+            </span>
             <span class="surface-name">Antigravity</span>
-            <span class="surface-pill">default</span>
           </button>
           <button type="button" class="surface-btn" data-surface="chatgpt" id="surfaceBtnChatgpt">
-            <span class="surface-glyph">GP</span>
+            <span class="surface-glyph" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+              </svg>
+            </span>
             <span class="surface-name">ChatGPT</span>
           </button>
           <button type="button" class="surface-btn" data-surface="claude" id="surfaceBtnClaude">
-            <span class="surface-glyph">CL</span>
+            <span class="surface-glyph" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/>
+              </svg>
+            </span>
             <span class="surface-name">Claude</span>
           </button>
           <button type="button" class="surface-btn" data-surface="terminal" id="surfaceBtnTerminal">
-            <span class="surface-glyph">&gt;_</span>
+            <span class="surface-glyph" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>
+              </svg>
+            </span>
             <span class="surface-name">Terminal</span>
           </button>
           <button type="button" class="surface-btn" data-surface="mobile" id="surfaceBtnMobile">
-            <span class="surface-glyph">MB</span>
+            <span class="surface-glyph" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect width="12" height="18" x="6" y="3" rx="2"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+              </svg>
+            </span>
             <span class="surface-name">Mobile</span>
           </button>
         </nav>
       </div>
 
       <div class="sidebar-section">
-        <div class="section-label">Threads</div>
+        <div class="section-label">Sample Threads</div>
         <div class="thread-list" id="threadList"></div>
       </div>
 
       <div class="sidebar-spacer"></div>
 
-      <div class="sidebar-card" id="styleCard">
-        <div class="card-head">
-          <span class="section-label">Active Style DNA</span>
-          <span class="learned-count" id="learnedCount">8 pairs</span>
+      <!-- Compact unified footer (never clips at 720px height) -->
+      <div class="sidebar-footer">
+        <div class="sf-row">
+          <label class="sf-label" for="profileSelect">Voice</label>
+          <select class="select-compact" id="profileSelect" aria-label="Active writing style persona"></select>
         </div>
-        <select class="select-input" id="profileSelect" aria-label="Active writing style persona"></select>
-        <div class="voice-tags" id="voiceTags"></div>
+        <div class="sf-row">
+          <label class="sf-label" for="modelSelect">Model</label>
+          <select class="select-compact" id="modelSelect" aria-label="Active local model"></select>
+        </div>
+        <div class="sf-meta">
+          <span id="learnedCount">9 pairs</span>
+          <span aria-hidden="true">·</span>
+          <span id="modelSizeTag">378 MB</span>
+        </div>
         <button type="button" class="btn-secondary full-width" id="openStudioBtn">
-          Style DNA &amp; Import
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+          </svg>
+          Style Studio
         </button>
-      </div>
-
-      <div class="sidebar-card" id="modelCard">
-        <div class="card-head">
-          <span class="section-label">Local LLM</span>
-          <span class="model-size-tag" id="modelSizeTag">378 MB</span>
-        </div>
-        <select class="select-input" id="modelSelect" aria-label="Active local model"></select>
-        <div class="model-foot" id="modelFoot">~580 MB mobile RAM · llama.cpp</div>
+        <div class="sidebar-local-note">100% local · llama.cpp · zero API keys</div>
       </div>
     </aside>
 
@@ -90,250 +117,324 @@
     <main class="stage" id="stage" data-surface="antigravity">
       <header class="stage-header" id="stageHeader">
         <div class="stage-header-left">
-          <span class="host-badge" id="hostBadge">Antigravity App</span>
+          <button type="button" class="icon-btn-quiet mobile-nav-btn" id="toggleSidebarBtn" aria-label="Open menu">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/>
+            </svg>
+          </button>
+          <span class="host-badge" id="hostBadge">Antigravity</span>
           <span class="thread-heading" id="threadHeading">Local Daemon Refactor</span>
         </div>
         <div class="stage-header-right">
-          <span class="host-meta" id="hostMeta">alexchen1337/prompt4me</span>
-          <button type="button" class="btn-ghost" id="predictNowBtn" title="Trigger a fresh local prediction">
-            Predict Now
+          <span class="host-meta" id="hostMeta">workspace</span>
+          <button type="button" class="telemetry-pill" id="headerTelemetryPill" title="Toggle Inspector (Ctrl/⌘+I)" aria-expanded="false">
+            <span class="status-dot online" id="pillStatusDot"></span>
+            <span id="headerTelemetryText">Ready</span>
           </button>
-          <button type="button" class="btn-ghost" id="toggleInspectorBtn" aria-expanded="true">
+          <button type="button" class="btn-ghost" id="predictNowBtn" title="Regenerate prediction (Alt+R)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
+            </svg>
+            Predict
+          </button>
+          <button type="button" class="btn-ghost" id="toggleInspectorBtn" aria-expanded="false" title="Toggle Inspector (Ctrl/⌘+I)">
             Inspector
           </button>
         </div>
       </header>
 
-      <div class="surface-frame" id="surfaceFrame">
-        <div class="conversation-viewport" id="conversationViewport">
-          <div class="messages-container" id="messagesContainer"></div>
+      <!-- Calm First-Run Voice Onboarding Banner (shown only when seeded-only & local logs found) -->
+      <div class="onboard-banner" id="firstRunBanner" hidden>
+        <span class="onboard-banner-text" id="firstRunBannerText">Local AI histories detected on this machine.</span>
+        <div class="onboard-banner-actions">
+          <button type="button" class="btn-primary small" id="quickLearnBtn">Learn My Voice</button>
+          <button type="button" class="icon-btn-quiet" id="dismissBannerBtn" aria-label="Dismiss banner">×</button>
         </div>
+      </div>
 
-        <div class="composer-dock" id="composerDock">
-          <div class="composer-inner" id="composerInner">
-            <!-- Prompt4MeOverlay mounts floating Wispr Flow pill + notice bar above textarea -->
-            <div class="composer-box" id="composerBox">
-              <div class="composer-prompt-prefix" id="terminalPromptPrefix" hidden>antigravity@devbox ~/prompt4me $</div>
-              <textarea
-                id="promptInput"
-                rows="2"
-                placeholder="Reply to the agent, or press Tab to accept prediction…"
-                aria-label="Prompt composer"
-              ></textarea>
-              <div class="composer-toolbar">
-                <div class="composer-hints" id="composerHints">
-                  <span><kbd>Tab</kbd> accept</span>
-                  <span><kbd>Esc</kbd> dismiss</span>
-                  <span class="no-autosend">Never auto-sends</span>
-                </div>
-                <div class="composer-actions">
-                  <button type="button" class="send-btn" id="sendBtn" aria-label="Send message">
-                    Send
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-                      <line x1="12" y1="19" x2="12" y2="5" />
-                      <polyline points="5 12 12 5 19 12" />
-                    </svg>
-                  </button>
+      <div class="surface-frame" id="surfaceFrame">
+        <div class="phone-shell" id="phoneShell">
+          <div class="phone-status-bar" aria-hidden="true">
+            <span>9:41</span>
+            <span class="phone-model-label" id="phoneModelLabel">Local</span>
+            <span>●</span>
+          </div>
+          <div class="conversation-viewport" id="conversationViewport">
+            <div class="messages-container" id="messagesContainer"></div>
+          </div>
+
+          <div class="composer-dock" id="composerDock">
+            <div class="composer-inner" id="composerInner">
+              <!-- Prompt4MeOverlay mounts floating pill above textarea with zero layout jump -->
+              <div class="composer-box" id="composerBox">
+                <div class="composer-prompt-prefix" id="terminalPromptPrefix" hidden>you@machine ~/workspace $</div>
+                <textarea
+                  id="promptInput"
+                  rows="2"
+                  placeholder="Press Tab to draft, or type your own…"
+                  aria-label="Prompt composer"
+                ></textarea>
+                <div class="composer-toolbar">
+                  <span class="draft-safety" id="composerHints">Draft only · never auto-sends</span>
+                  <div class="composer-actions">
+                    <button type="button" class="send-btn" id="sendBtn" aria-label="Send message">
+                      Send
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                        <line x1="12" y1="19" x2="12" y2="5" />
+                        <polyline points="5 12 12 5 19 12" />
+                      </svg>
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
-            <div class="host-footnote" id="hostFootnote">
-              Simulated host reply · Predictions run 100% locally via llama.cpp (zero API keys)
             </div>
           </div>
         </div>
       </div>
     </main>
 
-    <!-- Right Inspector -->
-    <aside class="inspector" id="inspector" aria-label="Inference telemetry and adapter bus">
+    <!-- Right Inspector (collapsed by default for calm focus) -->
+    <aside class="inspector" id="inspector" aria-label="Speed waterfall and prediction inspector">
       <div class="inspector-header">
-        <h2>Local Inspector</h2>
-        <span class="local-tag">Zero API Keys</span>
+        <h2>Inspector</h2>
+        <button type="button" class="icon-btn-quiet" id="closeInspectorBtn" aria-label="Close inspector">×</button>
       </div>
 
+      <!-- Hairline Speed Waterfall -->
       <section class="inspector-section">
-        <div class="section-label">Inference Telemetry</div>
-        <div class="metrics-grid">
-          <div class="metric-tile">
-            <span class="metric-label">Latency</span>
-            <strong class="metric-value" id="telLatency">—</strong>
+        <div class="section-label">Speed Waterfall</div>
+        <div class="waterfall-head">
+          <div class="wf-hero">
+            <strong id="telTtfa">—</strong>
+            <span class="wf-sub">instant</span>
           </div>
-          <div class="metric-tile">
-            <span class="metric-label">Speed</span>
-            <strong class="metric-value" id="telSpeed">—</strong>
-          </div>
-          <div class="metric-tile">
-            <span class="metric-label">KV Cached</span>
-            <strong class="metric-value" id="telCached">—</strong>
-          </div>
-          <div class="metric-tile">
-            <span class="metric-label">Model RAM</span>
-            <strong class="metric-value" id="telRam">~580 MB</strong>
-          </div>
+          <span class="wf-kv-badge" id="telKvBadge" hidden>KV —</span>
         </div>
-        <div class="telemetry-line" id="telemetryModelLine">Waiting for first local prediction…</div>
+        <div class="waterfall-bar" aria-hidden="true">
+          <span class="wf-seg retrieve" id="wfRetrieve" style="width: 6%"></span>
+          <span class="wf-seg prefill" id="wfPrefill" style="width: 34%"></span>
+          <span class="wf-seg decode" id="wfDecode" style="width: 60%"></span>
+        </div>
+        <div class="waterfall-legend">
+          <span><i class="leg-dot retrieve"></i>ret <b id="telRet">—</b></span>
+          <span><i class="leg-dot prefill"></i>prefill <b id="telPrefill">—</b></span>
+          <span><i class="leg-dot decode"></i>gen <b id="telDecode">—</b></span>
+        </div>
+        <div class="waterfall-meta" id="telemetryModelLine">Waiting for first prediction…</div>
+        <div class="wf-hidden-ids" hidden>
+          <span id="telLatency">—</span>
+          <span id="telSpeed">—</span>
+          <span id="telCached">—</span>
+          <span id="telRam">—</span>
+        </div>
       </section>
 
+      <!-- Merged Turn Trajectory + Goal -->
       <section class="inspector-section" id="contextSection">
-        <div class="section-label">Conversation Context</div>
-        <div class="context-card">
-          <div class="context-head">
-            <span class="turn-stage-badge" id="ctxStageBadge">Prompt #2 · Steer</span>
-            <span class="context-budget" id="ctxBudget">—</span>
+        <div class="section-head-row">
+          <span class="section-label">Turn Trajectory</span>
+          <span class="ctx-budget" id="ctxBudget">—</span>
+        </div>
+        <div class="turn-stepper" id="ctxStepper" data-stage="early_steer" aria-label="Conversation turn stage">
+          <div class="step-node active" data-step="early_steer">
+            <span class="step-dot"></span>
+            <span class="step-text">T2 Steer</span>
           </div>
-          <div class="context-row" id="ctxGoalRow">
-            <span class="ctx-key">Goal</span>
-            <span class="ctx-val" id="ctxGoal">—</span>
+          <span class="step-rail"></span>
+          <div class="step-node" data-step="mid_verify">
+            <span class="step-dot"></span>
+            <span class="step-text">T3 Verify</span>
           </div>
-          <div class="context-row" id="ctxPriorRow" hidden>
-            <span class="ctx-key">Prior</span>
-            <span class="ctx-val" id="ctxPrior">—</span>
+          <span class="step-rail"></span>
+          <div class="step-node" data-step="late_ship">
+            <span class="step-dot"></span>
+            <span class="step-text">T4+ Ship</span>
           </div>
+        </div>
+        <div class="goal-line">
+          <span class="goal-key" id="ctxStageBadge">Goal</span>
+          <span class="goal-val" id="ctxGoal">—</span>
+        </div>
+        <div class="goal-line" id="ctxPriorRow" hidden>
+          <span class="goal-key">Prior</span>
+          <span class="goal-val" id="ctxPrior">—</span>
         </div>
       </section>
 
       <section class="inspector-section">
-        <div class="section-label">Why This Prediction?</div>
+        <div class="section-label">Matched Context</div>
         <div class="cue-row" id="matchedCues">
           <span class="cue-chip muted">No prediction yet</span>
         </div>
         <div class="retrieved-list" id="retrievedList">
-          <div class="empty-note">Local BM25 + turn-depth retrieval picks your closest past follow-ups to guide the tiny model.</div>
+          <div class="empty-note">Your closest past follow-ups appear here to guide the local model.</div>
         </div>
       </section>
 
       <section class="inspector-section">
-        <div class="section-label">Surface Adapter Bus</div>
-        <div class="adapter-list" id="adapterList"></div>
+        <details class="adapter-details">
+          <summary class="section-label">Surface Adapters</summary>
+          <div class="adapter-list" id="adapterList"></div>
+        </details>
       </section>
     </aside>
   </div>
 
-  <!-- Style DNA & Import Modal -->
+  <!-- Master-Detail Style DNA Studio (macOS Settings / Raycast layout) -->
   <div class="modal-backdrop" id="studioModal" hidden>
-    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="studioTitle">
-      <div class="modal-header">
-        <div>
-          <h2 id="studioTitle">Style DNA Studio</h2>
-          <p class="modal-subtitle">Personalize follow-up predictions with zero API keys — extract from Claude/ChatGPT, import local logs, or learn passively.</p>
+    <div class="modal-dialog studio-shell" role="dialog" aria-modal="true" aria-labelledby="studioTitle">
+      <aside class="studio-rail" aria-label="Studio sections">
+        <div class="studio-brand">
+          <h2 id="studioTitle">Style Studio</h2>
+          <div class="vf-compact" id="voiceFingerprintBar">
+            <div class="vf-name" id="vfName">Alex · Terse Builder</div>
+            <div class="vf-meta" id="vfMeta">lowercase · 9 pairs</div>
+            <div class="vf-rhythm" id="vfRhythm" aria-label="Average words by turn depth"></div>
+          </div>
         </div>
-        <button type="button" class="icon-close" id="closeStudioBtn" aria-label="Close modal">×</button>
-      </div>
+        <nav class="studio-nav" role="tablist" aria-orientation="vertical">
+          <button type="button" class="studio-nav-btn active" role="tab" aria-selected="true" data-tab="harvest" id="tabBtnHarvest">Local Agents</button>
+          <button type="button" class="studio-nav-btn" role="tab" aria-selected="false" data-tab="websync" id="tabBtnWebsync">Web Chat Sync</button>
+          <button type="button" class="studio-nav-btn" role="tab" aria-selected="false" data-tab="dna" id="tabBtnDna">Style Extractor</button>
+          <button type="button" class="studio-nav-btn" role="tab" aria-selected="false" data-tab="import" id="tabBtnImport">Import File</button>
+          <button type="button" class="studio-nav-btn" role="tab" aria-selected="false" data-tab="memory" id="tabBtnMemory">Learned Memory</button>
+        </nav>
+      </aside>
 
-      <div class="tabs-bar" role="tablist">
-        <button type="button" class="tab-btn active" role="tab" data-tab="harvest" id="tabBtnHarvest">Harvest &amp; Web Sync</button>
-        <button type="button" class="tab-btn" role="tab" data-tab="dna" id="tabBtnDna">Style Extractor</button>
-        <button type="button" class="tab-btn" role="tab" data-tab="import" id="tabBtnImport">Import File</button>
-        <button type="button" class="tab-btn" role="tab" data-tab="memory" id="tabBtnMemory">Learned Memory</button>
-      </div>
+      <div class="studio-canvas">
+        <div class="studio-canvas-head">
+          <span class="studio-pane-title" id="studioPaneTitle">Local Agents</span>
+          <button type="button" class="icon-close" id="closeStudioBtn" aria-label="Close Style Studio">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+        </div>
 
-      <div class="modal-body">
-        <!-- Tab 0: Universal Local Harvester & Live Web Sync -->
-        <div class="tab-panel active" id="panelHarvest">
-          <div class="harvest-card">
-            <div class="step-head">
-              <div>
-                <strong>Local Agents on This Machine</strong>
-                <div class="micro-sub">Read-only scan of Claude Code, Codex, Antigravity, Gemini CLI, Cursor, Cline, OpenCode &amp; ~/Downloads.</div>
-              </div>
+        <!-- Tab 1: Local Agents (flat hairline divide-y list, sticky footer) -->
+        <div class="studio-panel active" id="panelHarvest" role="tabpanel">
+          <div class="studio-scroll">
+            <div class="panel-intro">
+              <p>Read-only scan of standard local agent folders with SHA-1 deduplication. Opening prompts and tool noise are skipped.</p>
               <button type="button" class="btn-ghost small" id="refreshDiscoverBtn">Rescan</button>
             </div>
-            <div class="harvest-grid" id="harvestSourcesGrid">
+            <div class="harvest-list" id="harvestSourcesGrid">
               <div class="empty-note">Scanning standard local folders…</div>
-            </div>
-            <div class="modal-actions harvest-actions">
-              <label class="checkbox-label">
-                <input type="checkbox" id="harvestNewProfileCheck" />
-                Save as a new persona
-              </label>
-              <button type="button" class="btn-primary" id="runHarvestBtn">Scan &amp; Harvest Selected</button>
             </div>
             <div class="studio-feedback" id="harvestResultBox" hidden></div>
           </div>
-
-          <div class="harvest-card">
-            <div class="step-head">
-              <div>
-                <strong>Live Web Chat Sync (Zero Browser Extension)</strong>
-                <div class="micro-sub">Run inside your already logged-in Claude.ai, ChatGPT, Gemini, Perplexity, Grok, or DeepSeek tab. Falls back cleanly to clipboard/JSON download if blocked by CSP.</div>
-              </div>
-            </div>
-            <div class="web-sync-actions">
-              <button type="button" class="btn-secondary small" id="copyWebExtractorBtn">Copy Web Extractor</button>
-              <a class="bookmarklet-pill" id="webBookmarkletLink" href="#" title="Drag this link to your browser bookmarks bar">Sync to prompt4me</a>
-              <span class="micro-sub">Drag to bookmarks bar or paste in DevTools Console</span>
-            </div>
-            <textarea class="code-area" id="webSyncPasteInput" rows="3" placeholder="Optional CSP fallback: paste PROMPT4ME_WEB_SYNC_V1:… payload here…"></textarea>
-            <div class="modal-actions">
-              <button type="button" class="btn-secondary small" id="applyWebSyncBtn">Import Web Sync</button>
-            </div>
-            <div class="studio-feedback" id="webSyncResultBox" hidden></div>
+          <div class="studio-footer">
+            <label class="checkbox-label">
+              <input type="checkbox" id="harvestNewProfileCheck" />
+              Save as a new persona
+            </label>
+            <button type="button" class="btn-primary" id="runHarvestBtn" disabled>Harvest Selected</button>
           </div>
         </div>
 
-        <!-- Tab 1: Style Extractor Meta-Prompt -->
-        <div class="tab-panel" id="panelDna">
-          <div class="step-block">
-            <div class="step-head">
-              <strong>1. Paste this prompt into Claude, ChatGPT, or Antigravity</strong>
-              <button type="button" class="btn-secondary small" id="copyMetaPromptBtn">Copy Prompt</button>
+        <!-- Tab 2: Web Chat Sync -->
+        <div class="studio-panel" id="panelWebsync" role="tabpanel">
+          <div class="studio-scroll">
+            <p class="panel-intro-copy">Zero browser extension — runs inside your logged-in tab across <strong>claude.ai</strong>, <strong>chatgpt.com</strong>, <strong>gemini.google.com</strong>, <strong>perplexity.ai</strong>, <strong>grok.com</strong>, and <strong>deepseek</strong>.</p>
+            <div class="sync-row-steps">
+              <span><strong>1</strong> Copy snippet or drag bookmarklet</span>
+              <span><strong>2</strong> Run inside your chat tab</span>
+              <span><strong>3</strong> Syncs straight to local SQLite</span>
             </div>
-            <textarea class="code-area" id="metaPromptBox" rows="7" readonly></textarea>
-          </div>
-          <div class="step-block">
-            <div class="step-head">
-              <strong>2. Paste the JSON reply back here</strong>
-              <button type="button" class="btn-ghost small" id="loadSampleDnaBtn">Load Sample Claude Reply</button>
+            <div class="web-sync-actions">
+              <button type="button" class="btn-primary" id="copyWebExtractorBtn">Copy Web Extractor</button>
+              <a class="bookmarklet-pill" id="webBookmarkletLink" href="#" title="Drag this link to your browser bookmarks bar">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>
+                </svg>
+                Sync to prompt4me
+              </a>
             </div>
-            <textarea class="code-area" id="dnaPasteInput" rows="7" placeholder='Paste the JSON block returned by Claude or ChatGPT…'></textarea>
+            <details class="csp-details">
+              <summary>Blocked by browser CSP? Paste manual payload</summary>
+              <textarea class="code-area" id="webSyncPasteInput" rows="4" placeholder="Paste PROMPT4ME_WEB_SYNC_V1:… payload here…"></textarea>
+            </details>
+            <div class="studio-feedback" id="webSyncResultBox" hidden></div>
           </div>
-          <div class="studio-feedback" id="dnaResultBox" hidden></div>
-          <div class="modal-actions">
+          <div class="studio-footer">
+            <span class="footer-hint">Secured with per-daemon local sync token</span>
+            <button type="button" class="btn-secondary" id="applyWebSyncBtn">Import Web Sync</button>
+          </div>
+        </div>
+
+        <!-- Tab 3: Style Extractor Meta-Prompt -->
+        <div class="studio-panel" id="panelDna" role="tabpanel">
+          <div class="studio-scroll">
+            <div class="step-block">
+              <div class="step-head">
+                <strong>1. Paste into Claude, ChatGPT, or Antigravity</strong>
+                <button type="button" class="btn-secondary small" id="copyMetaPromptBtn">Copy Prompt</button>
+              </div>
+              <textarea class="code-area" id="metaPromptBox" rows="6" readonly></textarea>
+            </div>
+            <div class="step-block">
+              <div class="step-head">
+                <strong>2. Paste the JSON reply back here</strong>
+                <button type="button" class="btn-ghost small" id="loadSampleDnaBtn">Load Sample Reply</button>
+              </div>
+              <textarea class="code-area" id="dnaPasteInput" rows="6" placeholder="Paste the JSON block returned by Claude or ChatGPT…"></textarea>
+            </div>
+            <div class="studio-feedback" id="dnaResultBox" hidden></div>
+          </div>
+          <div class="studio-footer">
+            <span class="footer-hint">Activates immediately on your device</span>
             <button type="button" class="btn-primary" id="applyDnaBtn">Apply Style DNA</button>
           </div>
         </div>
 
-        <!-- Tab 2: Import Local History -->
-        <div class="tab-panel" id="panelImport">
-          <div class="drop-zone" id="dropZone">
-            <div class="drop-title">Drop ChatGPT, Claude, or Google Takeout <code>.zip</code>, <code>conversations.json</code>, <code>MyActivity.html</code>, or agent <code>.jsonl</code></div>
-            <div class="drop-sub">Parsed 100% locally. Opening prompts and tool noise are skipped — only secondary follow-up turns are extracted.</div>
-            <div class="drop-actions">
-              <label class="btn-secondary small file-label">
-                Choose File
-                <input type="file" id="historyFileInput" accept=".zip,.json,.jsonl,.html,.htm,.md,.txt" hidden />
-              </label>
-              <button type="button" class="btn-ghost small" id="loadSampleHistoryBtn">Load Sample Antigravity Transcript</button>
+        <!-- Tab 4: Import File -->
+        <div class="studio-panel" id="panelImport" role="tabpanel">
+          <div class="studio-scroll">
+            <div class="drop-zone" id="dropZone">
+              <div class="drop-title">Drop ChatGPT, Claude, or Takeout <code>.zip</code>, <code>conversations.json</code>, <code>MyActivity.html</code>, or <code>.jsonl</code></div>
+              <div class="drop-sub">Parsed 100% locally. Opening prompts and tool noise are skipped.</div>
+              <div class="drop-actions">
+                <label class="btn-secondary small file-label">
+                  Choose File
+                  <input type="file" id="historyFileInput" accept=".zip,.json,.jsonl,.html,.htm,.md,.txt" hidden />
+                </label>
+                <button type="button" class="btn-ghost small" id="loadSampleHistoryBtn">Load Sample Transcript</button>
+              </div>
             </div>
+            <textarea class="code-area" id="historyPasteInput" rows="5" placeholder="Or paste JSONL / web-sync / plain-text (Assistant: … / User: …) here…"></textarea>
+            <div class="studio-feedback" id="historyResultBox" hidden></div>
           </div>
-          <textarea class="code-area" id="historyPasteInput" rows="6" placeholder="Or paste JSONL / web-sync / plain-text (Assistant: … / User: …) history here…"></textarea>
-          <div class="studio-feedback" id="historyResultBox" hidden></div>
-          <div class="modal-actions">
+          <div class="studio-footer">
             <label class="checkbox-label">
               <input type="checkbox" id="createNewProfileCheck" />
               Save as a new persona
             </label>
-            <button type="button" class="btn-primary" id="runImportBtn">Extract Follow-Ups &amp; Update Style</button>
+            <button type="button" class="btn-primary" id="runImportBtn">Extract Follow-Ups</button>
           </div>
         </div>
 
-        <!-- Tab 3: Learned Memory -->
-        <div class="tab-panel" id="panelMemory">
-          <div class="memory-summary" id="memorySummary"></div>
-          <div class="memory-table-wrap">
-            <table class="memory-table">
-              <thead>
-                <tr>
-                  <th>Turn</th>
-                  <th>Source</th>
-                  <th>AI Context</th>
-                  <th>Your Follow-Up</th>
-                  <th>Wt</th>
-                </tr>
-              </thead>
-              <tbody id="memoryTableBody"></tbody>
-            </table>
+        <!-- Tab 5: Learned Memory -->
+        <div class="studio-panel" id="panelMemory" role="tabpanel">
+          <div class="studio-scroll">
+            <div class="memory-summary" id="memorySummary"></div>
+            <div class="memory-table-wrap">
+              <table class="memory-table">
+                <thead>
+                  <tr>
+                    <th>Turn</th>
+                    <th>Source</th>
+                    <th>AI Context</th>
+                    <th>Your Follow-Up</th>
+                    <th>Wt</th>
+                  </tr>
+                </thead>
+                <tbody id="memoryTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="studio-footer">
+            <span class="footer-hint">Stored locally in SQLite WAL</span>
+            <button type="button" class="btn-secondary small" id="memoryRefreshBtn">Refresh</button>
           </div>
         </div>
       </div>

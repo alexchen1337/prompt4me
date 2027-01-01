@@ -1,10 +1,11 @@
-"""Cross-platform active OS window detection and surface classification."""
+"""Cross-platform active OS window detection, surface classification & privacy filtering."""
 
 from __future__ import annotations
 
 import platform
 import re
 import subprocess
+import threading
 from dataclasses import dataclass
 
 from ..schemas import SurfaceType
@@ -65,6 +66,24 @@ _TERMINAL_TOKENS = (
     "mintty", "bash", "zsh",
 )
 
+_BROWSER_TOKENS = (
+    "chrome", "chromium", "firefox", "msedge", "edge", "brave",
+    "vivaldi", "opera", "arc", "safari", "electron", "code", "cursor",
+)
+
+_SENSITIVE_TOKENS = (
+    "1password", "bitwarden", "keepass", "lastpass", "dashlane",
+    "proton pass", "apple passwords", "keychain access", "credential manager",
+    "incognito", "inprivate", "private browsing",
+)
+
+
+def is_sensitive_window(win: ActiveWindow | None) -> bool:
+    if win is None:
+        return False
+    blob = f"{win.title} {win.app_class}".lower()
+    return any(tok in blob for tok in _SENSITIVE_TOKENS)
+
 
 def classify_surface(title: str, app_class: str) -> tuple[SurfaceType, bool, bool]:
     """Classify an OS window into (surface, is_terminal, is_self)."""
@@ -72,14 +91,19 @@ def classify_surface(title: str, app_class: str) -> tuple[SurfaceType, bool, boo
     c = (app_class or "").lower()
     blob = f"{t} {c}"
 
-    if "prompt4me-overlay" in blob or "prompt4me pill" in blob or "prompt4me floating" in blob:
+    if (
+        "prompt4me-overlay" in blob
+        or "prompt4me pill" in blob
+        or "prompt4me floating" in blob
+        or "prompt4me —" in t
+    ):
         return "generic", False, True
 
     # Check terminal app_class FIRST so usernames like "antigravity@devbox" in xterm classify as terminal!
     if (
         c in ("cmd", "cmd.exe", "wt", "wt.exe")
         or any(tok in c for tok in _TERMINAL_TOKENS)
-    ) and not any(b in c for b in ("chrome", "chromium", "firefox", "electron", "code", "cursor")):
+    ) and not any(b in c for b in _BROWSER_TOKENS):
         return "terminal", True, False
 
     if "antigravity" in blob and "prompt4me —" not in t:
@@ -90,7 +114,7 @@ def classify_surface(title: str, app_class: str) -> tuple[SurfaceType, bool, boo
         return "claude", False, False
 
     if re.search(r"\b(xterm|alacritty|kitty|iterm2?|tmux|bash|zsh|terminal|powershell|pwsh)\b", t):
-        if not any(b in c for b in ("chrome", "chromium", "firefox", "electron", "code", "cursor")):
+        if not any(b in c for b in _BROWSER_TOKENS):
             return "terminal", True, False
 
     return "generic", False, False
@@ -111,67 +135,95 @@ def _run_cmd(cmd: list[str], timeout: float = 1.0) -> str:
 
 
 def _parse_wm_class(raw: str) -> str:
-    # Example: WM_CLASS(STRING) = "xterm", "XTerm"
     matches = re.findall(r'"([^"]+)"', raw or "")
     if matches:
         return matches[-1]
     return ""
 
 
+# Private thread-safe Win32 DLL bindings initialized once (never mutating global ctypes.windll).
+_WIN_LOCK = threading.Lock()
+_WIN_INIT = False
+_WIN_USER32 = None
+_WIN_KERNEL32 = None
+_HWND_CLASS_CACHE: dict[int, str] = {}
+
+
+def _ensure_win_apis():
+    global _WIN_INIT, _WIN_USER32, _WIN_KERNEL32
+    if _WIN_INIT:
+        return _WIN_USER32, _WIN_KERNEL32
+    with _WIN_LOCK:
+        if _WIN_INIT:
+            return _WIN_USER32, _WIN_KERNEL32
+        import ctypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        user32.GetWindowTextLengthW.argtypes = [ctypes.c_void_p]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        user32.GetWindowThreadProcessId.restype = ctypes.c_uint32
+
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_wchar_p,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        kernel32.QueryFullProcessImageNameW.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+
+        _WIN_USER32 = user32
+        _WIN_KERNEL32 = kernel32
+        _WIN_INIT = True
+        return user32, kernel32
+
+
 def _get_windows_active_window() -> ActiveWindow | None:
     import ctypes
     from pathlib import Path
 
-    user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
-
-    user32.GetForegroundWindow.restype = ctypes.c_void_p
-    user32.GetWindowTextLengthW.argtypes = [ctypes.c_void_p]
-    user32.GetWindowTextLengthW.restype = ctypes.c_int
-    user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
-    user32.GetWindowTextW.restype = ctypes.c_int
-    user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
-    user32.GetWindowThreadProcessId.restype = ctypes.c_ulong
-
-    kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
-    kernel32.OpenProcess.restype = ctypes.c_void_p
-    kernel32.QueryFullProcessImageNameW.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_ulong,
-        ctypes.c_wchar_p,
-        ctypes.POINTER(ctypes.c_ulong),
-    ]
-    kernel32.QueryFullProcessImageNameW.restype = ctypes.c_int
-    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    kernel32.CloseHandle.restype = ctypes.c_int
-
+    user32, kernel32 = _ensure_win_apis()
     hwnd = user32.GetForegroundWindow()
     if not hwnd:
         return None
+    hwnd_int = int(hwnd)
 
     length = user32.GetWindowTextLengthW(hwnd)
     buf = ctypes.create_unicode_buffer(max(1, length + 1))
     user32.GetWindowTextW(hwnd, buf, len(buf))
     title = buf.value.strip()
 
-    app_class = ""
-    pid = ctypes.c_ulong(0)
-    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    if pid.value:
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
-        if hproc:
-            try:
-                size = ctypes.c_ulong(1024)
-                path_buf = ctypes.create_unicode_buffer(size.value)
-                if kernel32.QueryFullProcessImageNameW(hproc, 0, path_buf, ctypes.byref(size)):
-                    app_class = Path(path_buf.value).stem
-            finally:
-                kernel32.CloseHandle(hproc)
+    app_class = _HWND_CLASS_CACHE.get(hwnd_int, "")
+    if not app_class:
+        pid = ctypes.c_uint32(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value:
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+            if hproc:
+                try:
+                    size = ctypes.c_uint32(1024)
+                    path_buf = ctypes.create_unicode_buffer(size.value)
+                    if kernel32.QueryFullProcessImageNameW(hproc, 0, path_buf, ctypes.byref(size)):
+                        app_class = Path(path_buf.value).stem
+                finally:
+                    kernel32.CloseHandle(hproc)
+        if app_class:
+            if len(_HWND_CLASS_CACHE) > 128:
+                _HWND_CLASS_CACHE.clear()
+            _HWND_CLASS_CACHE[hwnd_int] = app_class
 
     surface, is_term, is_self = classify_surface(title, app_class)
     return ActiveWindow(
-        window_id=str(hwnd),
+        window_id=str(hwnd_int),
         title=title,
         app_class=app_class,
         surface=surface,

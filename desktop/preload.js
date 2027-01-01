@@ -7,10 +7,28 @@ const daemonUrl = urlArg ? urlArg.slice("--daemon-url=".length) : "http://127.0.
 
 contextBridge.exposeInMainWorld("p4mDesktop", {
   daemonUrl,
-  accept: (choice = "primary", customText = "") =>
-    ipcRenderer.invoke("p4m:accept", { choice, custom_text: customText }),
+  platform: process.platform,
+  accept: (choice = "primary", customText = "", predictionId = "") =>
+    ipcRenderer.invoke("p4m:accept", { choice, custom_text: customText, prediction_id: predictionId }),
+  dismiss: () => ipcRenderer.invoke("p4m:dismiss"),
+  undo: () => ipcRenderer.invoke("p4m:undo"),
+  snooze: (minutes = 15) => ipcRenderer.invoke("p4m:snooze", minutes),
   capture: () => ipcRenderer.invoke("p4m:capture"),
   switchProfile: (profileId) => ipcRenderer.invoke("p4m:switch-profile", profileId),
+  harvestAuto: () => ipcRenderer.invoke("p4m:harvest-auto"),
   openStudio: () => ipcRenderer.invoke("p4m:open-studio"),
   hide: () => ipcRenderer.invoke("p4m:hide"),
+  copyText: (text) => ipcRenderer.invoke("p4m:copy", text),
+  setClickThrough: (ignore) => ipcRenderer.send("p4m:set-click-through", Boolean(ignore)),
+  setFocusable: (focusable) => ipcRenderer.send("p4m:set-focusable", Boolean(focusable)),
+  dragStart: () => ipcRenderer.send("p4m:drag-start"),
+  dragMove: () => ipcRenderer.send("p4m:drag-move"),
+  dragEnd: () => ipcRenderer.send("p4m:drag-end"),
+  snapPosition: () => ipcRenderer.send("p4m:snap-position"),
+  onEdge: (cb) => ipcRenderer.on("p4m:edge", (_e, edge) => cb(edge)),
+  onFlash: (cb) => ipcRenderer.on("p4m:hotkey-flash", (_e, action) => cb(action)),
+  onEditInline: (cb) => ipcRenderer.on("p4m:edit-inline", () => cb()),
+  onToggleSnooze: (cb) => ipcRenderer.on("p4m:toggle-snooze", () => cb()),
+  onResume: (cb) => ipcRenderer.on("p4m:system-resume", () => cb()),
+  onShortcutConflicts: (cb) => ipcRenderer.on("p4m:shortcut-conflicts", (_e, list) => cb(list)),
 });

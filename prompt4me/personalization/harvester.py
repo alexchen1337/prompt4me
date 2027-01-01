@@ -26,6 +26,7 @@ from .importers import (
     _clean_text,
     _dedupe_consecutive_turns,
     _is_noise_user_turn,
+    _parse_antigravity_jsonl,
     _strip_agent_noise,
     _turns_to_secondary_pairs,
     import_history_path,
@@ -209,120 +210,191 @@ def _paths_for_source(source_id: str, home: Path) -> list[Path]:
     return []
 
 
-def _extract_cursor_bubble_text(bubble: dict) -> str:
-    for key in ("text", "rawText", "richText"):
-        val = bubble.get(key)
-        if isinstance(val, str) and val.strip():
-            return val.strip()
+def _extract_lexical_text(node: object) -> str:
+    if isinstance(node, dict):
+        if isinstance(node.get("text"), str):
+            return node["text"]
+        children = node.get("children")
+        if isinstance(children, list):
+            return " ".join(part for c in children if (part := _extract_lexical_text(c)).strip())
+        if isinstance(node.get("root"), dict):
+            return _extract_lexical_text(node["root"])
     return ""
 
 
-def _parse_cursor_vscdb(db_path: Path) -> ParsedHistory:
-    """Safely copy Cursor's `state.vscdb` (+ WAL/SHM) to a temp dir and parse conversations."""
+def _extract_cursor_bubble_text(bubble: dict) -> str:
+    for key in ("text", "rawText", "richText"):
+        val = bubble.get(key)
+        if not isinstance(val, str) or not val.strip():
+            continue
+        stripped = val.strip()
+        if key == "richText" and stripped.startswith("{"):
+            try:
+                parsed = json.loads(stripped)
+                extracted = _extract_lexical_text(parsed).strip()
+                if extracted:
+                    return extracted
+            except (json.JSONDecodeError, ValueError):
+                pass
+        return stripped
+    return ""
+
+
+def _parse_cursor_conn(conn: sqlite3.Connection) -> list[list[tuple[str, str]]]:
     conversations: list[list[tuple[str, str]]] = []
-    with tempfile.TemporaryDirectory(prefix="p4m_cursor_") as tmp:
-        tmp_db = Path(tmp) / "state.vscdb"
-        shutil.copy2(db_path, tmp_db)
-        for suffix in ("-wal", "-shm"):
-            sidecar = Path(str(db_path) + suffix)
-            if sidecar.exists():
-                shutil.copy2(sidecar, Path(str(tmp_db) + suffix))
+    tables = {
+        row[0]
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    }
 
-        conn = sqlite3.connect(f"file:{tmp_db}?mode=ro", uri=True)
+    if "cursorDiskKV" in tables:
+        # Indexed range scan (unlike LIKE) — reads only latest 80 composers, never full table!
+        comp_rows = conn.execute(
+            "SELECT key, value FROM cursorDiskKV WHERE key >= 'composerData:' AND key < 'composerData;' LIMIT 200"
+        ).fetchall()
+        composers: list[tuple[str, dict]] = []
+        for key, val in comp_rows:
+            if not val:
+                continue
+            try:
+                comp = json.loads(val if isinstance(val, str) else val.decode("utf-8", errors="ignore"))
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if isinstance(comp, dict):
+                cid = str(comp.get("composerId") or str(key).split(":")[-1])
+                composers.append((cid, comp))
+        composers.sort(key=lambda item: float(item[1].get("lastUpdatedAt") or item[1].get("createdAt") or 0), reverse=True)
+        composers = composers[:80]
+
+        # Collect ONLY referenced bubbleId keys for batched PK lookups (100x less RAM than full scan!).
+        needed_keys: set[str] = set()
+        for cid, comp in composers:
+            headers = comp.get("fullConversationHeadersOnly")
+            if isinstance(headers, list):
+                for hdr in headers:
+                    if isinstance(hdr, dict) and hdr.get("bubbleId"):
+                        needed_keys.add(f"bubbleId:{cid}:{hdr['bubbleId']}")
+
+        bubbles: dict[str, dict] = {}
+        key_list = list(needed_keys)
+        for i in range(0, len(key_list), 200):
+            batch = key_list[i : i + 200]
+            placeholders = ",".join("?" for _ in batch)
+            for k, v in conn.execute(
+                f"SELECT key, value FROM cursorDiskKV WHERE key IN ({placeholders})", batch
+            ).fetchall():
+                if not v:
+                    continue
+                try:
+                    obj = json.loads(v if isinstance(v, str) else v.decode("utf-8", errors="ignore"))
+                except (json.JSONDecodeError, ValueError):
+                    continue
+                if isinstance(obj, dict):
+                    bubbles[str(k)] = obj
+
+        for cid, comp in composers:
+            turns: list[tuple[str, str]] = []
+            headers = comp.get("fullConversationHeadersOnly")
+            if isinstance(headers, list) and headers:
+                for hdr in headers:
+                    if not isinstance(hdr, dict):
+                        continue
+                    b_id = str(hdr.get("bubbleId") or "")
+                    b_type = hdr.get("type")
+                    role = "user" if b_type == 1 else "assistant" if b_type == 2 else ""
+                    if not role:
+                        continue
+                    bubble = bubbles.get(f"bubbleId:{cid}:{b_id}")
+                    if not bubble:
+                        continue
+                    raw = _extract_cursor_bubble_text(bubble)
+                    if role == "user":
+                        raw = _strip_agent_noise(raw)
+                        if _is_noise_user_turn(raw):
+                            continue
+                    text = _clean_text(raw, limit=480)
+                    if text:
+                        turns.append((role, text))
+            elif isinstance(comp.get("conversation"), list):
+                for msg in comp["conversation"]:
+                    if not isinstance(msg, dict):
+                        continue
+                    mtype = msg.get("type")
+                    role = "user" if mtype in (1, "user", "human") else "assistant" if mtype in (2, "ai", "assistant") else ""
+                    if not role:
+                        continue
+                    raw = _extract_cursor_bubble_text(msg)
+                    if role == "user":
+                        raw = _strip_agent_noise(raw)
+                        if _is_noise_user_turn(raw):
+                            continue
+                    text = _clean_text(raw, limit=480)
+                    if text:
+                        turns.append((role, text))
+            turns = _dedupe_consecutive_turns(turns)
+            if turns:
+                conversations.append(turns)
+
+    if "ItemTable" in tables:
+        for item_key in ("workbench.panel.aichat.view.aichat.chatdata", "composer.composerData"):
+            row = conn.execute("SELECT value FROM ItemTable WHERE key = ?", (item_key,)).fetchone()
+            if not row or not row[0]:
+                continue
+            try:
+                data = json.loads(row[0] if isinstance(row[0], str) else row[0].decode("utf-8", errors="ignore"))
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            for tab in (data.get("tabs") or data.get("allComposers") or []):
+                if not isinstance(tab, dict):
+                    continue
+                turns = []
+                for bubble in (tab.get("bubbles") or tab.get("conversation") or []):
+                    if not isinstance(bubble, dict):
+                        continue
+                    btype = str(bubble.get("type") or "").lower()
+                    role = "user" if btype in ("user", "human", "1") else "assistant" if btype in ("ai", "assistant", "2") else ""
+                    if not role:
+                        continue
+                    raw = _extract_cursor_bubble_text(bubble)
+                    if role == "user":
+                        raw = _strip_agent_noise(raw)
+                        if _is_noise_user_turn(raw):
+                            continue
+                    text = _clean_text(raw, limit=480)
+                    if text:
+                        turns.append((role, text))
+                turns = _dedupe_consecutive_turns(turns)
+                if turns:
+                    conversations.append(turns)
+    return conversations
+
+
+def _parse_cursor_vscdb(db_path: Path) -> ParsedHistory:
+    """Open Cursor `state.vscdb` read-only directly; copy to temp ONLY if locked."""
+    conversations: list[list[tuple[str, str]]] = []
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.5)
         try:
-            tables = {
-                row[0]
-                for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-            }
-
-            if "cursorDiskKV" in tables:
-                bubbles: dict[str, dict] = {}
-                for key, val in conn.execute("SELECT key, value FROM cursorDiskKV WHERE key LIKE 'bubbleId:%'"):
-                    if not val:
-                        continue
-                    try:
-                        obj = json.loads(val if isinstance(val, str) else val.decode("utf-8", errors="ignore"))
-                    except (json.JSONDecodeError, ValueError):
-                        continue
-                    if isinstance(obj, dict):
-                        bubbles[str(key)] = obj
-                        parts = str(key).split(":")
-                        if len(parts) >= 3:
-                            bubbles[parts[-1]] = obj
-
-                for key, val in conn.execute("SELECT key, value FROM cursorDiskKV WHERE key LIKE 'composerData:%'"):
-                    if not val:
-                        continue
-                    try:
-                        comp = json.loads(val if isinstance(val, str) else val.decode("utf-8", errors="ignore"))
-                    except (json.JSONDecodeError, ValueError):
-                        continue
-                    if not isinstance(comp, dict):
-                        continue
-                    composer_id = str(comp.get("composerId") or str(key).split(":")[-1])
-                    turns: list[tuple[str, str]] = []
-
-                    headers = comp.get("fullConversationHeadersOnly")
-                    if isinstance(headers, list) and headers:
-                        for hdr in headers:
-                            if not isinstance(hdr, dict):
-                                continue
-                            b_id = str(hdr.get("bubbleId") or "")
-                            b_type = hdr.get("type")
-                            role = "user" if b_type == 1 else "assistant" if b_type == 2 else ""
-                            if not role:
-                                continue
-                            bubble = bubbles.get(f"bubbleId:{composer_id}:{b_id}") or bubbles.get(b_id)
-                            if not bubble:
-                                continue
-                            text = _clean_text(_extract_cursor_bubble_text(bubble), limit=480)
-                            if text:
-                                turns.append((role, text))
-                    elif isinstance(comp.get("conversation"), list):
-                        for msg in comp["conversation"]:
-                            if not isinstance(msg, dict):
-                                continue
-                            mtype = msg.get("type")
-                            role = "user" if mtype in (1, "user", "human") else "assistant" if mtype in (2, "ai", "assistant") else ""
-                            if not role:
-                                continue
-                            text = _clean_text(_extract_cursor_bubble_text(msg), limit=480)
-                            if text:
-                                turns.append((role, text))
-
-                    turns = _dedupe_consecutive_turns(turns)
-                    if turns:
-                        conversations.append(turns)
-
-            if "ItemTable" in tables:
-                row = conn.execute(
-                    "SELECT value FROM ItemTable WHERE key = 'workbench.panel.aichat.view.aichat.chatdata'"
-                ).fetchone()
-                if row and row[0]:
-                    try:
-                        chatdata = json.loads(row[0] if isinstance(row[0], str) else row[0].decode("utf-8", errors="ignore"))
-                    except (json.JSONDecodeError, ValueError):
-                        chatdata = None
-                    if isinstance(chatdata, dict):
-                        for tab in chatdata.get("tabs") or []:
-                            if not isinstance(tab, dict):
-                                continue
-                            turns = []
-                            for bubble in tab.get("bubbles") or []:
-                                if not isinstance(bubble, dict):
-                                    continue
-                                btype = str(bubble.get("type") or "").lower()
-                                role = "user" if btype in ("user", "human") else "assistant" if btype in ("ai", "assistant") else ""
-                                if not role:
-                                    continue
-                                text = _clean_text(_extract_cursor_bubble_text(bubble), limit=480)
-                                if text:
-                                    turns.append((role, text))
-                            turns = _dedupe_consecutive_turns(turns)
-                            if turns:
-                                conversations.append(turns)
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("PRAGMA busy_timeout=1500")
+            conversations = _parse_cursor_conn(conn)
         finally:
             conn.close()
+    except sqlite3.OperationalError:
+        with tempfile.TemporaryDirectory(prefix="p4m_cursor_") as tmp:
+            tmp_db = Path(tmp) / "state.vscdb"
+            shutil.copy2(db_path, tmp_db)
+            for suffix in ("-wal", "-shm"):
+                sidecar = Path(str(db_path) + suffix)
+                if sidecar.exists():
+                    shutil.copy2(sidecar, Path(str(tmp_db) + suffix))
+            conn = sqlite3.connect(f"file:{tmp_db}?mode=ro", uri=True)
+            try:
+                conversations = _parse_cursor_conn(conn)
+            finally:
+                conn.close()
 
     all_pairs: list[ExtractedPair] = []
     skipped = 0
@@ -358,13 +430,23 @@ def _extract_opencode_parts(storage_dir: Path, msg_id: str) -> str:
     return " ".join(chunks)
 
 
-def _parse_opencode_storage(storage_dir: Path) -> ParsedHistory:
+def _parse_opencode_storage(storage_dir: Path, max_sessions: int = 150) -> ParsedHistory:
     msg_root = storage_dir / "message"
     if not msg_root.is_dir():
         return ParsedHistory("opencode_json", 0, 0, [])
 
+    # Sort session subdirectories by mtime and cap at latest 150 to avoid N+1 glob stalls.
+    session_dirs = [p for p in msg_root.iterdir() if p.is_dir()]
+    if session_dirs:
+        session_dirs.sort(key=_safe_mtime, reverse=True)
+        msg_files: list[Path] = []
+        for sdir in session_dirs[:max_sessions]:
+            msg_files.extend(p for p in sdir.glob("*.json") if p.is_file())
+    else:
+        msg_files = list(msg_root.glob("*.json"))[: max_sessions * 10]
+
     sessions: dict[str, list[tuple[float, str, str, str]]] = {}
-    for mf in msg_root.rglob("*.json"):
+    for mf in msg_files:
         try:
             obj = json.loads(mf.read_text(encoding="utf-8", errors="ignore"))
         except (json.JSONDecodeError, OSError):
@@ -386,9 +468,9 @@ def _parse_opencode_storage(storage_dir: Path) -> ParsedHistory:
         if not text.strip():
             text = _extract_opencode_parts(storage_dir, msg_id)
         if role_raw == "user":
+            text = _strip_agent_noise(text)
             if _is_noise_user_turn(text):
                 continue
-            text = _strip_agent_noise(text)
         cleaned = _clean_text(text, limit=480)
         if cleaned:
             sessions.setdefault(sid, []).append((created, mf.name, role_raw, cleaned))
@@ -435,11 +517,22 @@ def discover_sources(home_dir: Path | None = None, include_downloads: bool = Tru
     return report
 
 
+def _read_jsonl_capped(path: Path, max_line_bytes: int = 262_144) -> str:
+    kept: list[str] = []
+    with path.open("r", encoding="utf-8", errors="ignore") as fh:
+        for line in fh:
+            if len(line) <= max_line_bytes:
+                kept.append(line)
+    return "".join(kept)
+
+
 def _parse_single_source_path(source_id: str, path: Path) -> ParsedHistory:
     if source_id == "claude_code":
-        return parse_claude_code_jsonl(path.read_text(encoding="utf-8", errors="ignore"))
+        return parse_claude_code_jsonl(_read_jsonl_capped(path))
     if source_id == "codex":
-        return parse_codex_jsonl(path.read_text(encoding="utf-8", errors="ignore"))
+        return parse_codex_jsonl(_read_jsonl_capped(path))
+    if source_id == "antigravity":
+        return _parse_antigravity_jsonl(_read_jsonl_capped(path))
     if source_id == "gemini_cli":
         data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
         if isinstance(data, dict):

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "prompt4me"
-version = "0.1.0"
+version = "0.2.0"
 description = "Zero-API-key, surface-agnostic local follow-up prompt predictor powered by ultra-lightweight mobile-capable LLMs."
 readme = "README.md"
 license = { text = "Apache-2.0" }
@@ -18,10 +18,24 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0.0"]
+dev = [
+    "pytest>=8.0.0",
+    "playwright>=1.45.0",
+    "ruff>=0.6.0",
+]
 
 [project.scripts]
 prompt4me = "prompt4me.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["prompt4me*"]
+
+[tool.setuptools.package-data]
+prompt4me = []
+
+[tool.pytest.ini_options]
+markers = [
+    "e2e: requires local llama-server + downloaded GGUF models",
+    "desktop: requires Xvfb + xdotool + xclip + Electron",
+    "benchmark: performance SLA benchmark tests",
+]

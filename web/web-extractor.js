@@ -9,6 +9,7 @@
       autoDownloadOnCsp: true,
       paceMs: 180,
       forceCspFallback: false,
+      syncToken: "",
     },
     window.__PROMPT4ME_SYNC_OPTS || {}
   );
@@ -20,56 +21,98 @@
   };
 
   function makeToast() {
-    const old = document.getElementById("prompt4me-sync-toast");
+    const old = document.getElementById("prompt4me-sync-toast-host");
     if (old) old.remove();
-    const el = document.createElement("div");
-    el.id = "prompt4me-sync-toast";
-    el.style.cssText = [
-      "position:fixed",
-      "right:18px",
-      "bottom:18px",
-      "z-index:2147483647",
-      "max-width:360px",
-      "background:#ffffff",
-      "color:#18181b",
-      "border:1px solid #d4d4d0",
-      "border-radius:12px",
-      "padding:12px 14px",
-      "font-family:Inter,system-ui,-apple-system,sans-serif",
-      "font-size:12.5px",
-      "line-height:1.45",
-      "box-shadow:0 12px 32px rgba(24,24,27,0.14)",
-      "display:flex",
-      "flex-direction:column",
-      "gap:6px",
-    ].join(";");
+    const host = document.createElement("div");
+    host.id = "prompt4me-sync-toast-host";
+    host.style.cssText = "all:initial;position:fixed;right:18px;bottom:18px;z-index:2147483647;";
+    const shadow = host.attachShadow({ mode: "open" });
 
-    const header = document.createElement("div");
-    header.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:10px;";
-    const title = document.createElement("strong");
-    title.textContent = "prompt4me Web Sync";
-    title.style.cssText = "font-size:12px;font-weight:600;letter-spacing:-0.01em;";
+    const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const style = document.createElement("style");
+    style.textContent = `
+      .card {
+        width: 340px; max-width: calc(100vw - 36px);
+        background: ${dark ? "rgba(24,25,29,0.96)" : "rgba(255,255,255,0.96)"};
+        color: ${dark ? "#f3f2ed" : "#161615"};
+        border: 1px solid ${dark ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.10)"};
+        border-radius: 14px; padding: 12px 14px;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+        font-size: 12.5px; line-height: 1.45;
+        box-shadow: 0 16px 36px rgba(0,0,0,${dark ? "0.45" : "0.14"});
+        backdrop-filter: blur(20px);
+        display: flex; flex-direction: column; gap: 8px;
+      }
+      .hdr { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+      .title { font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+      .dot { width: 7px; height: 7px; border-radius: 99px; background: #059669; }
+      .close { border: none; background: transparent; color: ${dark ? "#a1a1aa" : "#71717a"}; font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px; }
+      .status { color: ${dark ? "#d4d4d8" : "#3f3f46"}; }
+      .status.err { color: ${dark ? "#f87171" : "#b91c1c"}; }
+      .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+      .btn {
+        border: 1px solid ${dark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.14)"};
+        background: ${dark ? "#27272a" : "#f4f4f0"};
+        color: ${dark ? "#f4f4f5" : "#18181b"};
+        border-radius: 8px; padding: 5px 10px; font-size: 11.5px; font-weight: 500; cursor: pointer;
+      }
+      .btn.primary {
+        background: ${dark ? "#f4f4f5" : "#18181b"};
+        color: ${dark ? "#18181b" : "#fafaf8"};
+        border-color: transparent;
+      }
+    `;
+
+    const card = document.createElement("div");
+    card.className = "card";
+    const hdr = document.createElement("div");
+    hdr.className = "hdr";
+    const title = document.createElement("div");
+    title.className = "title";
+    title.innerHTML = '<span class="dot"></span><span>prompt4me Sync</span>';
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
+    closeBtn.className = "close";
     closeBtn.textContent = "×";
-    closeBtn.style.cssText = "border:none;background:transparent;color:#71717a;font-size:16px;line-height:1;cursor:pointer;padding:0 2px;";
-    closeBtn.onclick = () => el.remove();
-    header.append(title, closeBtn);
+    closeBtn.onclick = () => host.remove();
+    hdr.append(title, closeBtn);
 
     const status = document.createElement("div");
-    status.style.cssText = "color:#52525b;";
+    status.className = "status";
     status.textContent = "Scanning chat history…";
-    el.append(header, status);
-    document.body.appendChild(el);
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    actions.style.display = "none";
+
+    card.append(hdr, status, actions);
+    shadow.append(style, card);
+    document.body.appendChild(host);
+
     return {
-      el,
+      el: host,
       setStatus(msg, isError) {
         status.textContent = msg;
-        status.style.color = isError ? "#b91c1c" : "#3f3f46";
+        status.className = isError ? "status err" : "status";
+      },
+      setActions(items) {
+        actions.innerHTML = "";
+        if (!items || !items.length) {
+          actions.style.display = "none";
+          return;
+        }
+        actions.style.display = "flex";
+        for (const item of items) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = item.primary ? "btn primary" : "btn";
+          b.textContent = item.label;
+          b.onclick = item.onClick;
+          actions.appendChild(b);
+        }
       },
       autoClose(delayMs) {
         setTimeout(() => {
-          if (el.isConnected) el.remove();
+          if (host.isConnected) host.remove();
         }, delayMs);
       },
     };
@@ -87,10 +130,15 @@
     return out;
   }
 
+  function inChrome(el) {
+    return Boolean(el.closest && el.closest("nav, header, aside, footer, button"));
+  }
+
   function extractGenericDom() {
     const nodes = document.querySelectorAll("[data-message-author-role], [data-role]");
     const messages = [];
     for (const node of nodes) {
+      if (inChrome(node)) continue;
       const roleAttr = String(node.getAttribute("data-message-author-role") || node.getAttribute("data-role") || "").toLowerCase();
       const role = roleAttr === "user" || roleAttr === "human" ? "user" : roleAttr === "assistant" || roleAttr === "model" ? "assistant" : "";
       if (!role) continue;
@@ -100,11 +148,12 @@
     if (messages.length >= 2) {
       return [{ id: "dom-active", messages: dedupeConsecutive(messages) }];
     }
-    const altNodes = document.querySelectorAll('[data-testid*="user"], [data-testid*="assistant"]');
+    const altNodes = document.querySelectorAll('[data-testid*="user-message"], [data-testid*="assistant-message"], [data-testid*="message"]');
     const altMsgs = [];
     for (const node of altNodes) {
+      if (inChrome(node)) continue;
       const tid = String(node.getAttribute("data-testid") || "").toLowerCase();
-      const role = tid.includes("user") ? "user" : tid.includes("assistant") ? "assistant" : "";
+      const role = tid.includes("user") ? "user" : tid.includes("assistant") || tid.includes("bot") || tid.includes("model") ? "assistant" : "";
       if (!role) continue;
       const content = CLEAN(node.innerText || node.textContent || "");
       if (content) altMsgs.push({ role, content });
@@ -114,14 +163,15 @@
   }
 
   function extractClaudeDom() {
-    const nodes = document.querySelectorAll('[data-testid="user-message"], .font-claude-message, [data-message-author-role]');
+    const nodes = document.querySelectorAll('[data-testid="user-message"], .font-claude-message, .font-claude-response, [data-message-author-role]');
     const messages = [];
     for (const node of nodes) {
+      if (inChrome(node)) continue;
       let role = "";
       const roleAttr = String(node.getAttribute("data-message-author-role") || "").toLowerCase();
       if (node.matches('[data-testid="user-message"]') || roleAttr === "user" || roleAttr === "human") {
         role = "user";
-      } else if (node.matches(".font-claude-message") || roleAttr === "assistant") {
+      } else if (node.matches(".font-claude-message, .font-claude-response") || roleAttr === "assistant") {
         role = "assistant";
       }
       if (!role) continue;
@@ -140,8 +190,9 @@
       if (orgResp.ok) {
         const orgs = await orgResp.json();
         const orgList = Array.isArray(orgs) ? orgs : [];
-        if (orgList.length && orgList[0].uuid) {
-          const orgId = orgList[0].uuid;
+        const chatOrg = orgList.find((o) => o && o.uuid && Array.isArray(o.capabilities) && o.capabilities.includes("chat")) || orgList[0];
+        if (chatOrg && chatOrg.uuid) {
+          const orgId = chatOrg.uuid;
           const listResp = await fetch(
             "/api/organizations/" + encodeURIComponent(orgId) + "/chat_conversations?limit=" + encodeURIComponent(String(opts.maxConversations)),
             { credentials: "include" }
@@ -166,10 +217,11 @@
                   const sender = String(m.sender || m.role || "").toLowerCase();
                   const role = sender === "human" || sender === "user" ? "user" : sender === "assistant" ? "assistant" : "";
                   if (!role) continue;
-                  let text = typeof m.text === "string" ? m.text : "";
-                  if (!text && Array.isArray(m.content)) {
+                  let text = "";
+                  if (Array.isArray(m.content)) {
                     text = m.content.filter((b) => b && b.type === "text" && typeof b.text === "string").map((b) => b.text).join(" ");
                   }
+                  if (!text && typeof m.text === "string") text = m.text;
                   const cleaned = CLEAN(text);
                   if (cleaned) messages.push({ role, content: cleaned });
                 }
@@ -212,15 +264,21 @@
     for (const node of chain) {
       const msg = node && node.message;
       if (!msg) continue;
+      if (msg.metadata && msg.metadata.is_visually_hidden_from_conversation) continue;
+      if (msg.recipient && String(msg.recipient).toLowerCase() !== "all") continue;
       const role = msg.author && msg.author.role;
       if (role !== "user" && role !== "assistant") continue;
       let raw = "";
       if (typeof msg.content === "string") {
         raw = msg.content;
-      } else if (msg.content && Array.isArray(msg.content.parts)) {
-        raw = msg.content.parts.filter((p) => typeof p === "string").join(" ");
-      } else if (msg.content && typeof msg.content.text === "string") {
-        raw = msg.content.text;
+      } else if (msg.content && typeof msg.content === "object") {
+        const ct = String(msg.content.content_type || "").toLowerCase();
+        if (["thoughts", "reasoning_recap", "user_editable_context", "code", "system_error"].includes(ct)) continue;
+        if (Array.isArray(msg.content.parts)) {
+          raw = msg.content.parts.filter((p) => typeof p === "string").join(" ");
+        } else if (typeof msg.content.text === "string") {
+          raw = msg.content.text;
+        }
       }
       const content = CLEAN(raw);
       if (content) messages.push({ role, content });
@@ -306,7 +364,13 @@
     pushConvs(extractGeminiActiveDom());
 
     if (opts.scanSidebar) {
-      const links = Array.from(document.querySelectorAll('a[href*="/app/"], [data-test-id="conversation"]')).slice(0, opts.maxConversations);
+      const links = Array.from(document.querySelectorAll('a[href*="/app/"], [data-test-id="conversation"]'))
+        .filter((el) => {
+          const href = String(el.getAttribute("href") || "");
+          const txt = String(el.textContent || "").trim().toLowerCase();
+          return !txt.includes("new chat") && (!href || /\/app\/[a-z0-9]{6,}/i.test(href));
+        })
+        .slice(0, opts.maxConversations);
       for (let i = 0; i < links.length; i += 1) {
         const prevSig = (document.querySelector("user-query, model-response")?.textContent || "").slice(0, 60);
         try {
@@ -324,6 +388,45 @@
       }
     }
     return conversations;
+  }
+
+  function extractDeepSeekDom() {
+    const nodes = document.querySelectorAll(".ds-markdown, [class*='fbb737a4']");
+    const messages = [];
+    for (const n of nodes) {
+      if (inChrome(n)) continue;
+      const isAsst = n.classList.contains("ds-markdown");
+      const content = CLEAN(n.innerText || n.textContent || "");
+      if (content) messages.push({ role: isAsst ? "assistant" : "user", content });
+    }
+    const clean = dedupeConsecutive(messages);
+    return clean.length >= 2 ? [{ id: "deepseek-dom", messages: clean }] : extractGenericDom();
+  }
+
+  function extractPerplexityDom() {
+    const messages = [];
+    const blocks = document.querySelectorAll("h1, [id^='markdown-content-'], [data-testid='user-query']");
+    for (const n of blocks) {
+      if (inChrome(n)) continue;
+      const isAsst = String(n.id || "").startsWith("markdown-content-");
+      const content = CLEAN(n.innerText || n.textContent || "");
+      if (content) messages.push({ role: isAsst ? "assistant" : "user", content });
+    }
+    const clean = dedupeConsecutive(messages);
+    return clean.length >= 2 ? [{ id: "perplexity-dom", messages: clean }] : extractGenericDom();
+  }
+
+  function extractGrokDom() {
+    const nodes = document.querySelectorAll(".message-bubble, .response-content-markdown");
+    const messages = [];
+    for (const n of nodes) {
+      if (inChrome(n)) continue;
+      const isAsst = n.classList.contains("response-content-markdown");
+      const content = CLEAN(n.innerText || n.textContent || "");
+      if (content) messages.push({ role: isAsst ? "assistant" : "user", content });
+    }
+    const clean = dedupeConsecutive(messages);
+    return clean.length >= 2 ? [{ id: "grok-dom", messages: clean }] : extractGenericDom();
   }
 
   async function copyClipboard(text) {
@@ -378,6 +481,15 @@
   } else if (host.includes("gemini.google.com")) {
     source = "gemini_web";
     conversations = await extractGemini(toast);
+  } else if (host.includes("deepseek.com")) {
+    source = "deepseek_web";
+    conversations = extractDeepSeekDom();
+  } else if (host.includes("perplexity.ai")) {
+    source = "perplexity_web";
+    conversations = extractPerplexityDom();
+  } else if (host.includes("grok.com")) {
+    source = "grok_web";
+    conversations = extractGrokDom();
   } else {
     source = "generic_web";
     toast.setStatus("Scanning page DOM for chat turns…");
@@ -398,47 +510,70 @@
     conversations,
   };
 
+  let failReason = "csp_or_lna";
   if (!opts.forceCspFallback) {
     try {
       toast.setStatus("Sending " + conversations.length + " chat(s) to local prompt4me…");
       const ingestUrl = String(opts.daemonUrl).replace(/\/+$/, "") + "/api/v1/harvest/web-ingest";
+      const headers = { "Content-Type": "application/json" };
+      if (opts.syncToken) headers["X-Prompt4Me-Sync-Token"] = String(opts.syncToken);
+      const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ac ? setTimeout(() => ac.abort(), 4000) : null;
       const resp = await fetch(ingestUrl, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify(payload),
+        signal: ac ? ac.signal : undefined,
       });
+      if (timer) clearTimeout(timer);
       if (resp.ok) {
         const result = await resp.json();
         const added = result.new_pairs_added ?? result.secondary_pairs_extracted ?? 0;
         const scanned = result.conversations_scanned ?? conversations.length;
         toast.setStatus("Synced +" + added + " follow-ups (" + scanned + " chats) into prompt4me.");
         window.__PROMPT4ME_LAST_SYNC__ = { ok: true, mode: "direct_post", result, payload };
-        toast.autoClose(8000);
+        toast.autoClose(6000);
         return;
       }
-    } catch (_) {}
+      failReason = "http_" + resp.status;
+    } catch (_) {
+      failReason = "csp_or_offline";
+    }
   }
 
   const jsonBody = JSON.stringify(payload);
   const clipText = "PROMPT4ME_WEB_SYNC_V1:" + jsonBody;
   const clipboardCopied = await copyClipboard(clipText);
   let downloaded = false;
+  const fname = "prompt4me-web-sync-" + source + "-" + new Date().toISOString().replace(/[:.]/g, "-") + ".json";
   if (opts.autoDownloadOnCsp !== false) {
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    downloaded = triggerDownload("prompt4me-web-sync-" + source + "-" + stamp + ".json", jsonBody);
+    downloaded = triggerDownload(fname, jsonBody);
   }
-  toast.setStatus(
-    "Direct localhost sync blocked by site CSP or browser Local Network Access — " +
-      (clipboardCopied ? "copied sync payload for the desktop pill" : "ready") +
-      (downloaded ? " & downloaded JSON to ~/Downloads." : ".")
-  );
+  const msg = failReason.startsWith("http_")
+    ? "Local daemon rejected sync (" + failReason + "). Re-copy snippet from Studio or import JSON below."
+    : "Direct localhost sync blocked by site CSP/LNA — " + (clipboardCopied ? "copied sync payload" : "click Copy below") + (downloaded ? " & downloaded JSON." : ".");
+  toast.setStatus(msg, failReason.startsWith("http_"));
+  toast.setActions([
+    {
+      label: clipboardCopied ? "Copied Payload" : "Copy Sync Payload",
+      primary: true,
+      onClick: async () => {
+        const ok = await copyClipboard(clipText);
+        toast.setStatus(ok ? "Copied! Paste into Studio → Web Chat Sync or copy with the pill running." : "Clipboard blocked — use Download JSON.");
+      },
+    },
+    {
+      label: "Download JSON",
+      onClick: () => triggerDownload(fname, jsonBody),
+    },
+  ]);
   window.__PROMPT4ME_LAST_SYNC__ = {
     ok: true,
     mode: "csp_fallback",
+    failReason,
     clipboardCopied,
     downloaded,
     clipText,
     payload,
   };
-  toast.autoClose(8000);
 })();

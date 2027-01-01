@@ -203,7 +203,7 @@ def main() -> int:
             xvfb = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1280x800x24", "-ac"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             procs.append(("xvfb", xvfb, signal.SIGTERM))
             time.sleep(0.8)
-            subprocess.run(["xsetroot", "-solid", "#E6E6E0"], env=_env(), check=False)
+            subprocess.run(["xsetroot", "-solid", "#ECEBE6"], env=_env(), check=False)
 
             ob = subprocess.Popen(["openbox"], env=_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             procs.append(("openbox", ob, signal.SIGTERM))
@@ -213,8 +213,8 @@ def main() -> int:
             procs.append(("xcompmgr", comp, signal.SIGTERM))
             time.sleep(0.5)
 
-            # 2. Start live prompt4me daemon (Qwen3.5 0.8B + real OS watchers)
-            print("[desk-demo] Starting prompt4me daemon (Qwen3.5 0.8B + OS watchers)…", flush=True)
+            # 2. Start live prompt4me daemon (Qwen3 0.6B + real OS watchers)
+            print("[desk-demo] Starting prompt4me daemon (Qwen3 0.6B + OS watchers)…", flush=True)
             daemon_code = f"""
 from pathlib import Path
 import uvicorn
@@ -232,7 +232,7 @@ cfg = DemoDeskSettings(
     daemon_port={PORT},
     llama_host="127.0.0.1",
     llama_port={LLAMA_PORT},
-    default_model_id="qwen3.5-0.8b",
+    default_model_id="qwen3-0.6b",
     threads=4,
     context_size=2048,
 )
@@ -311,15 +311,23 @@ uvicorn.run(app, host="127.0.0.1", port={PORT}, log_level="warning")
             st1 = _wait_for_new_prediction(prev_ts)
             print("  [AG T2]", st1["last_prediction"]["primary"], flush=True)
             _raise_pill()
-            time.sleep(1.8)
+            time.sleep(1.5)
+            _screenshot("desktop_01_antigravity.png")
+            # Hover pill to reveal speed telemetry & controls, then preview Alternate 1 + keycap morph
+            subprocess.run(["xdotool", "mousemove", "640", "695"], env=_env(), capture_output=True)
+            time.sleep(0.8)
+            subprocess.run(["xdotool", "mousemove", "500", "736"], env=_env(), capture_output=True)
+            time.sleep(0.8)
             subprocess.run(["xdotool", "mousemove", "400", "405", "click", "1"], env=_env(), capture_output=True)
             time.sleep(0.2)
-            httpx.post(f"{BASE_URL}/api/v1/desktop/accept", json={"choice": "primary"}, timeout=10.0)
+            httpx.post(
+                f"{BASE_URL}/api/v1/desktop/accept",
+                json={"choice": "primary", "prediction_id": st1["last_prediction"].get("prediction_id", "")},
+                timeout=10.0,
+            )
             time.sleep(0.25)
             _raise_pill()
-            time.sleep(2.0)
-            _screenshot("desktop_01_antigravity.png")
-            time.sleep(1.0)
+            time.sleep(1.8)
             _kill_proc(c1)
 
             # === SCENE 2: Real Google Chrome ChatGPT (ZERO extension, ZERO prompt4me JS) ===
@@ -340,11 +348,10 @@ uvicorn.run(app, host="127.0.0.1", port={PORT}, log_level="warning")
             subprocess.run(["xdotool", "mousemove", "400", "405", "click", "1"], env=_env(), capture_output=True)
             time.sleep(0.2)
             httpx.post(f"{BASE_URL}/api/v1/desktop/accept", json={"choice": "primary"}, timeout=10.0)
-            time.sleep(0.25)
+            time.sleep(0.55)
             _raise_pill()
-            time.sleep(2.2)
             _screenshot("desktop_02_chrome_no_ext.png")
-            time.sleep(1.0)
+            time.sleep(1.5)
             _kill_proc(c2)
 
             # === SCENE 3: Real xterm Terminal (tmux + bash + dark obsidian floating pill) ===
@@ -391,14 +398,13 @@ uvicorn.run(app, host="127.0.0.1", port={PORT}, log_level="warning")
                 st3 = httpx.get(f"{BASE_URL}/api/v1/desktop/status", timeout=2.0).json()
             print("  [Terminal xterm predicted]", st3["last_prediction"]["primary"], flush=True)
             _raise_pill()
-            time.sleep(1.8)
+            time.sleep(1.5)
+            _screenshot("desktop_03_xterm_terminal.png")
             acc3 = httpx.post(f"{BASE_URL}/api/v1/desktop/accept", json={"choice": "primary"}, timeout=10.0).json()
             print("  [Terminal xterm injected ]", acc3.get("text", ""), flush=True)
             time.sleep(0.25)
             _raise_pill()
-            time.sleep(2.3)
-            _screenshot("desktop_03_xterm_terminal.png")
-            time.sleep(1.0)
+            time.sleep(2.0)
             subprocess.run(["tmux", "kill-session", "-t", tmux_sess], capture_output=True)
             _kill_proc(xt)
 
@@ -452,11 +458,10 @@ root.mainloop()
             _raise_pill()
             time.sleep(2.0)
             httpx.post(f"{BASE_URL}/api/v1/desktop/accept", json={"choice": "primary"}, timeout=10.0)
-            time.sleep(0.25)
+            time.sleep(0.55)
             _raise_pill()
-            time.sleep(2.4)
             _screenshot("desktop_04_native_slack_gui.png")
-            time.sleep(1.0)
+            time.sleep(1.5)
             _kill_proc(tk_proc)
 
             # Stop ffmpeg cleanly with SIGINT to finalize MP4 moov atom

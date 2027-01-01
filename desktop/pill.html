@@ -1,53 +1,101 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>prompt4me-overlay</title>
-  <link rel="stylesheet" href="./pill.css" />
-</head>
-<body>
-  <div class="pill-wrap">
-    <div class="pill" id="pill" data-mode="idle" data-theme="light">
-      <!-- Idle compact bar -->
-      <div class="idle-row" id="idleRow">
-        <span class="dot"></span>
-        <span class="brand">prompt4me</span>
-        <span class="sep">·</span>
-        <span class="watching" id="watchingLabel">watching desktop</span>
-        <button type="button" class="pill-btn compact" id="idlePredictBtn">Predict <kbd>Ctrl+Shift+P</kbd></button>
-      </div>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>prompt4me-overlay</title>
+    <link rel="stylesheet" href="pill.css" />
+  </head>
+  <body>
+    <div class="stage" id="stage" data-edge="bottom">
+      <div
+        class="instrument"
+        id="pill"
+        data-state="idle"
+        data-theme="light"
+        data-surface="generic"
+        role="region"
+        aria-live="polite"
+        aria-label="prompt4me floating prediction instrument"
+      >
+        <div class="specular-sweep" aria-hidden="true"></div>
 
-      <!-- Active prediction pill -->
-      <div class="active-body" id="activeBody">
-        <div class="meta-row">
-          <div class="meta-left">
-            <span class="dot"></span>
-            <span class="app-badge" id="appBadge">Antigravity</span>
-            <span class="turn-badge" id="turnBadge">Prompt #2 · Steer</span>
+        <!-- Single always-mounted calm header / idle capsule -->
+        <div class="bar" id="dragBar" title="Drag to move · Double-click to snap top/bottom">
+          <div class="bar-left">
+            <span class="dot" id="statusDot"></span>
+            <span class="surface-icon" id="surfaceIcon" aria-hidden="true"></span>
+            <span class="surface-label" id="surfaceLabel">Desktop</span>
+            <span class="sep" aria-hidden="true">·</span>
+            <button type="button" class="voice-link" id="voiceBtn" title="Cycle voice profile">@alex</button>
+            <button type="button" class="onboard-chip" id="onboardBtn" hidden></button>
+            <button type="button" class="refined-chip" id="refinedBtn" hidden title="Apply refined local LLM draft">✦ refined</button>
           </div>
-          <div class="meta-right">
-            <select class="persona-select" id="personaSelect" aria-label="Writing style persona"></select>
-            <span class="telemetry" id="telemetryLabel">local</span>
-            <button type="button" class="icon-btn" id="refreshBtn" title="Predict now (Ctrl+Shift+P)">↻</button>
-            <button type="button" class="icon-btn" id="dismissBtn" title="Dismiss">×</button>
+
+          <div class="bar-right">
+            <span class="meta-hint" id="metaHint"></span>
+            <div class="idle-actions">
+              <button type="button" class="mini-cta" id="predictBtn" title="Predict now">Predict</button>
+              <button type="button" class="icon-btn" id="idleStudioBtn" title="Open Style DNA Studio" aria-label="Open Studio">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M9.5 2.5l4 4L5.5 14.5H1.5v-4l8-8Z"/>
+                </svg>
+              </button>
+            </div>
+            <div class="active-actions">
+              <button type="button" class="icon-btn" id="refreshBtn" title="Regenerate" aria-label="Regenerate">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M13 8a5 5 0 1 1-1.46-3.54"/>
+                  <path d="M13 2.5v3h-3"/>
+                </svg>
+              </button>
+              <button type="button" class="icon-btn" id="editBtn" title="Quick-edit draft before pasting" aria-label="Edit draft">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M10.5 2.5l3 3L5 14H2v-3l8.5-8.5Z"/>
+                </svg>
+              </button>
+              <button type="button" class="icon-btn" id="copyBtn" title="Copy suggestion" aria-label="Copy">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/>
+                  <path d="M10.5 5.5V3.9a1.4 1.4 0 0 0-1.4-1.4H3.9a1.4 1.4 0 0 0-1.4 1.4v5.2a1.4 1.4 0 0 0 1.4 1.4h1.6"/>
+                </svg>
+              </button>
+              <button type="button" class="icon-btn" id="themeBtn" title="Toggle light / dark glass" aria-label="Toggle theme">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M13.2 9.9A5.4 5.4 0 1 1 6.1 2.8a4.3 4.3 0 0 0 7.1 7.1Z"/>
+                </svg>
+              </button>
+              <button type="button" class="icon-btn" id="dismissBtn" title="Dismiss" aria-label="Dismiss">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                  <path d="M4 4l8 8M12 4l-8 8"/>
+                </svg>
+              </button>
+            </div>
           </div>
         </div>
 
-        <div class="main-row">
-          <button type="button" class="primary-btn" id="primaryBtn" title="Inject into active window (never auto-sends)">
-            <span class="primary-text" id="primaryText">Waiting for AI reply…</span>
-            <kbd class="accept-kbd">Ctrl+Shift+Space</kbd>
-          </button>
+        <!-- GPU-smooth CSS Grid drawer (0fr <-> 1fr, zero display:none snap) -->
+        <div class="drawer" id="drawer">
+          <div class="drawer-inner">
+            <div class="hero-wrap">
+              <button type="button" class="hero-action" id="primaryBtn" title="Pre-fill draft (never auto-sends)">
+                <span class="hero-text" id="primaryText"></span>
+                <span class="shortcut-pill" id="shortcutPill"></span>
+              </button>
+              <input type="text" class="inline-edit" id="inlineEdit" hidden autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="alt-rail" id="altsContainer"></div>
+          </div>
         </div>
 
-        <div class="sub-row">
-          <div class="alts" id="altsContainer"></div>
-          <span class="toast" id="toast" hidden></span>
+        <!-- Toast rail outside drawer so visible in ALL states (idle / active / injected / error) -->
+        <div class="toast-rail" id="toastRail" hidden>
+          <span class="toast-text" id="toastText"></span>
+          <button type="button" class="toast-action" id="toastAction" hidden>Undo</button>
         </div>
       </div>
     </div>
-  </div>
-  <script src="./pill.js"></script>
-</body>
+
+    <script src="pill.js"></script>
+  </body>
 </html>

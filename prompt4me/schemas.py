@@ -39,10 +39,12 @@ def turn_stage_short(turn_number: int) -> str:
 class VoiceStyle(BaseModel):
     tone: str = "direct, pragmatic, conversational"
     avg_words: float = 9.0
+    median_words: float = 0.0
     casing: Literal["lowercase", "sentence", "mixed"] = "lowercase"
     trailing_punctuation: Literal["none", "minimal", "standard"] = "none"
     directness: str = "high"
     question_ratio: float = 0.25
+    connector_style: str = "and"
 
 
 class StyleProfile(BaseModel):
@@ -88,6 +90,7 @@ class ChatMessage(BaseModel):
 class ThreadContextTelemetry(BaseModel):
     next_turn_number: int = 2
     turn_stage: TurnStage = "early_steer"
+    effective_stage: str = "early_steer"
     turn_stage_label: str = "Prompt #2 · Steer"
     total_messages: int = 0
     raw_words: int = 0
@@ -96,6 +99,7 @@ class ThreadContextTelemetry(BaseModel):
     compression_ratio: float = 0.0
     goal_prompt: str = ""
     previous_user_prompt: str = ""
+    latest_assistant: str = ""
 
 
 class PredictRequest(BaseModel):
@@ -105,7 +109,11 @@ class PredictRequest(BaseModel):
     profile_id: str | None = None
     model_id: str | None = None
     conversation_id: str | None = None
-    temperature: float = 0.35
+    temperature: float = 0.25
+    mode: Literal["llm", "instant", "hybrid"] = "llm"
+    bypass_cache: bool = False
+    scope: Literal["desktop", "workbench", "api"] = "api"
+    request_seq: int = 0
 
 
 class PredictionTelemetry(BaseModel):
@@ -114,13 +122,19 @@ class PredictionTelemetry(BaseModel):
     model_size_mb: int
     mobile_ram_mb: int
     latency_ms: float
+    ttfa_ms: float = 0.0
+    ttft_ms: float = 0.0
+    retrieval_ms: float = 0.0
     prompt_ms: float = 0.0
     predicted_ms: float = 0.0
     tokens_per_sec: float = 0.0
     prompt_tokens: int = 0
     cached_tokens: int = 0
+    cache_hit_ratio: float = 0.0
     predicted_tokens: int = 0
+    tier: Literal["cache", "instant", "llm"] = "llm"
     engine: str = "llama.cpp"
+    engine_state: str = "ready"
     local_only: bool = True
 
 
@@ -136,6 +150,11 @@ class PredictResponse(BaseModel):
     telemetry: PredictionTelemetry
     context: ThreadContextTelemetry | None = None
     raw_cleaned: bool = False
+    prediction_id: str = ""
+    request_seq: int = 0
+    tier: Literal["cache", "instant", "llm"] = "llm"
+    scope: str = "api"
+    target_window_id: str | None = None
 
 
 class FeedbackRequest(BaseModel):

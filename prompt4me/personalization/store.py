@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import sqlite3
+import threading
 import time
 import uuid
+from collections import defaultdict
 from pathlib import Path
 
 from ..schemas import (
@@ -25,6 +28,7 @@ from .importers import (
     import_history_content,
     parse_web_sync_payload,
 )
+from .retriever import RetrieverIndex
 
 
 def _starter_personas(now: float) -> list[tuple[StyleProfile, list[FollowUpExample]]]:
@@ -228,13 +232,79 @@ class LocalStore:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._cache_lock = threading.RLock()
+        self._cache_version: int = 1
+        self._last_data_version: int = -1
+        self._active_profile_id_cache: str | None = None
+        self._profiles_cache: dict[str, StyleProfile] | None = None
+        self._examples_cache: dict[str, list[FollowUpExample]] = {}
+        self._dismissed_cache: dict[str, list[str]] = {}
+        self._index_cache: dict[str, RetrieverIndex] = {}
+        self._read_conn: sqlite3.Connection | None = None
+        self._read_conn_pid: int = -1
         self._init_schema()
         self._seed_if_empty()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=15.0)
+    @property
+    def cache_version(self) -> int:
+        with self._cache_lock:
+            return self._cache_version
+
+    def _invalidate_cache(self, profile_id: str | None = None) -> None:
+        with self._cache_lock:
+            self._cache_version += 1
+            self._profiles_cache = None
+            self._active_profile_id_cache = None
+            if profile_id is None:
+                self._examples_cache.clear()
+                self._dismissed_cache.clear()
+                self._index_cache.clear()
+            else:
+                self._examples_cache.pop(profile_id, None)
+                self._dismissed_cache.pop(profile_id, None)
+                self._index_cache.pop(profile_id, None)
+
+    def _maybe_sync_external_write(self) -> None:
+        """Detect out-of-process SQLite writes using PRAGMA data_version (<0.05ms)."""
+        import os
+
+        try:
+            pid = os.getpid()
+            if self._read_conn is None or self._read_conn_pid != pid:
+                conn = sqlite3.connect(self.db_path, timeout=5.0, check_same_thread=False)
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA busy_timeout=5000")
+                self._read_conn = conn
+                self._read_conn_pid = pid
+            dv = int(self._read_conn.execute("PRAGMA data_version").fetchone()[0])
+            if self._last_data_version != -1 and dv != self._last_data_version:
+                self._invalidate_cache()
+            self._last_data_version = dv
+        except sqlite3.Error:
+            pass
+
+    @contextlib.contextmanager
+    def _connect(self, *, write: bool = False):
+        conn = sqlite3.connect(self.db_path, timeout=15.0, isolation_level=None if write else "")
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("PRAGMA foreign_keys=ON")
+            if write:
+                conn.execute("BEGIN IMMEDIATE")
+            yield conn
+            if write:
+                conn.execute("COMMIT")
+            else:
+                conn.commit()
+        except BaseException:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            conn.close()
 
     def _ensure_column(self, conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
         existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -243,6 +313,8 @@ class LocalStore:
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS profiles (
@@ -290,7 +362,14 @@ class LocalStore:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS harvest_files (
+                    path TEXT PRIMARY KEY,
+                    mtime_ns INTEGER NOT NULL,
+                    size INTEGER NOT NULL,
+                    updated_at REAL NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS idx_examples_profile ON examples(profile_id);
+                CREATE INDEX IF NOT EXISTS idx_feedback_profile_action ON feedback_events(profile_id, action);
                 """
             )
             # Seamless auto-migration for existing prompt4me.db files created before turn-depth tracking.
@@ -303,7 +382,7 @@ class LocalStore:
             self._ensure_column(conn, "feedback_events", "prior_user_prompt", "TEXT NOT NULL DEFAULT ''")
 
     def _seed_if_empty(self) -> None:
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             count = conn.execute("SELECT COUNT(*) FROM profiles").fetchone()[0]
             if count > 0:
                 return
@@ -318,14 +397,28 @@ class LocalStore:
             )
 
     def _upsert_profile_conn(self, conn: sqlite3.Connection, profile: StyleProfile) -> None:
+        # Use ON CONFLICT DO UPDATE (never INSERT OR REPLACE) so FOREIGN KEY ON DELETE CASCADE
+        # never wipes the profile's learned examples!
         conn.execute(
             """
-            INSERT OR REPLACE INTO profiles (
+            INSERT INTO profiles (
                 id, name, handle, tagline, voice_json,
                 signature_phrases_json, anti_patterns_json, followup_habits_json,
                 turn_progression_json, avg_words_by_turn_json,
                 source, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                handle = excluded.handle,
+                tagline = excluded.tagline,
+                voice_json = excluded.voice_json,
+                signature_phrases_json = excluded.signature_phrases_json,
+                anti_patterns_json = excluded.anti_patterns_json,
+                followup_habits_json = excluded.followup_habits_json,
+                turn_progression_json = excluded.turn_progression_json,
+                avg_words_by_turn_json = excluded.avg_words_by_turn_json,
+                source = excluded.source,
+                updated_at = excluded.updated_at
             """,
             (
                 profile.id,
@@ -429,31 +522,57 @@ class LocalStore:
         return profile
 
     def get_setting(self, key: str, default: str | None = None) -> str | None:
+        if key == "active_profile_id":
+            self._maybe_sync_external_write()
+            with self._cache_lock:
+                if self._active_profile_id_cache is not None:
+                    return self._active_profile_id_cache
         with self._connect() as conn:
             row = conn.execute("SELECT value FROM kv_settings WHERE key = ?", (key,)).fetchone()
-            return row["value"] if row else default
+            val = row["value"] if row else default
+        if key == "active_profile_id" and val is not None:
+            with self._cache_lock:
+                self._active_profile_id_cache = val
+        return val
 
     def set_setting(self, key: str, value: str) -> None:
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             conn.execute("INSERT OR REPLACE INTO kv_settings(key, value) VALUES (?, ?)", (key, value))
+        if key == "active_profile_id":
+            with self._cache_lock:
+                self._active_profile_id_cache = value
+                self._cache_version += 1
 
-    def list_profiles(self) -> list[StyleProfile]:
+    def _load_profiles_cache(self) -> dict[str, StyleProfile]:
+        self._maybe_sync_external_write()
+        with self._cache_lock:
+            if self._profiles_cache is not None:
+                return self._profiles_cache
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM profiles ORDER BY updated_at DESC").fetchall()
-            return [self._row_to_profile(r) for r in rows]
+            mapping = {r["id"]: self._row_to_profile(r) for r in rows}
+        with self._cache_lock:
+            self._profiles_cache = mapping
+            return mapping
+
+    def list_profiles(self) -> list[StyleProfile]:
+        return list(self._load_profiles_cache().values())
+
+    def is_seeded_only(self) -> bool:
+        profiles = self.list_profiles()
+        return all(p.source == "seeded" for p in profiles)
 
     def get_profile(self, profile_id: str | None = None) -> StyleProfile:
+        profiles = self._load_profiles_cache()
+        if not profiles:
+            raise RuntimeError("No profiles found in LocalStore")
         pid = profile_id or self.get_setting("active_profile_id", "alex-builder")
-        with self._connect() as conn:
-            row = conn.execute("SELECT * FROM profiles WHERE id = ?", (pid,)).fetchone()
-            if row is None:
-                row = conn.execute("SELECT * FROM profiles ORDER BY updated_at DESC LIMIT 1").fetchone()
-            if row is None:
-                raise RuntimeError("No profiles found in LocalStore")
-            return self._row_to_profile(row)
+        if pid in profiles:
+            return profiles[pid]
+        return next(iter(profiles.values()))
 
     def set_active_profile(self, profile_id: str) -> StyleProfile:
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             row = conn.execute("SELECT * FROM profiles WHERE id = ?", (profile_id,)).fetchone()
             if row is None:
                 raise KeyError(f"Profile not found: {profile_id}")
@@ -461,21 +580,96 @@ class LocalStore:
                 "INSERT OR REPLACE INTO kv_settings(key, value) VALUES (?, ?)",
                 ("active_profile_id", profile_id),
             )
-            return self._row_to_profile(row)
+            profile = self._row_to_profile(row)
+        with self._cache_lock:
+            self._active_profile_id_cache = profile_id
+            self._cache_version += 1
+            if self._profiles_cache is not None:
+                self._profiles_cache[profile_id] = profile
+        return profile
 
     def get_examples(self, profile_id: str | None = None) -> list[FollowUpExample]:
         profile = self.get_profile(profile_id)
+        with self._cache_lock:
+            cached = self._examples_cache.get(profile.id)
+            if cached is not None:
+                return cached
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM examples WHERE profile_id = ? ORDER BY created_at DESC",
                 (profile.id,),
             ).fetchall()
-            return [self._row_to_example(r) for r in rows]
+            examples = [self._row_to_example(r) for r in rows]
+        with self._cache_lock:
+            self._examples_cache[profile.id] = examples
+            return examples
+
+    def get_dismissed_followups(self, profile_id: str | None = None) -> list[str]:
+        profile = self.get_profile(profile_id)
+        with self._cache_lock:
+            cached = self._dismissed_cache.get(profile.id)
+            if cached is not None:
+                return cached
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT predicted_text, final_text FROM feedback_events
+                WHERE profile_id = ? AND action = 'dismissed'
+                ORDER BY created_at DESC LIMIT 64
+                """,
+                (profile.id,),
+            ).fetchall()
+            dismissed = [
+                (r["predicted_text"] or r["final_text"] or "").strip()
+                for r in rows
+                if (r["predicted_text"] or r["final_text"] or "").strip()
+            ]
+        with self._cache_lock:
+            self._dismissed_cache[profile.id] = dismissed
+            return dismissed
+
+    def get_retriever_index(self, profile_id: str | None = None) -> RetrieverIndex:
+        profile = self.get_profile(profile_id)
+        with self._cache_lock:
+            idx = self._index_cache.get(profile.id)
+            if idx is not None:
+                return idx
+        examples = self.get_examples(profile.id)
+        dismissed = self.get_dismissed_followups(profile.id)
+        idx = RetrieverIndex(examples, dismissed=dismissed)
+        with self._cache_lock:
+            self._index_cache[profile.id] = idx
+            return idx
 
     def count_examples(self, profile_id: str) -> int:
+        with self._cache_lock:
+            cached = self._examples_cache.get(profile_id)
+            if cached is not None:
+                return len(cached)
         with self._connect() as conn:
             return int(
                 conn.execute("SELECT COUNT(*) FROM examples WHERE profile_id = ?", (profile_id,)).fetchone()[0]
+            )
+
+    def get_harvest_watermarks(self) -> dict[str, tuple[int, int]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT path, mtime_ns, size FROM harvest_files").fetchall()
+            return {r["path"]: (int(r["mtime_ns"]), int(r["size"])) for r in rows}
+
+    def save_harvest_watermarks(self, entries: list[tuple[str, int, int]]) -> None:
+        if not entries:
+            return
+        now = time.time()
+        with self._connect(write=True) as conn:
+            conn.executemany(
+                """
+                INSERT INTO harvest_files(path, mtime_ns, size, updated_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT(path) DO UPDATE SET
+                    mtime_ns = excluded.mtime_ns,
+                    size = excluded.size,
+                    updated_at = excluded.updated_at
+                """,
+                [(p, mt, sz, now) for p, mt, sz in entries],
             )
 
     def save_dna_profile(
@@ -484,7 +678,7 @@ class LocalStore:
         examples: list[FollowUpExample],
         activate: bool = True,
     ) -> StyleProfile:
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             if examples and not profile.avg_words_by_turn:
                 profile.avg_words_by_turn = analyze_turn_stylometry([(e.turn_number, e.user_followup) for e in examples])
             self._upsert_profile_conn(conn, profile)
@@ -499,6 +693,10 @@ class LocalStore:
                     "INSERT OR REPLACE INTO kv_settings(key, value) VALUES (?, ?)",
                     ("active_profile_id", profile.id),
                 )
+        self._invalidate_cache(profile.id)
+        if activate:
+            with self._cache_lock:
+                self._active_profile_id_cache = profile.id
         return profile
 
     @staticmethod
@@ -546,49 +744,111 @@ class LocalStore:
         max_pairs: int = 600,
     ) -> dict:
         now = time.time()
-        chosen = self._select_balanced_pairs(pairs, max(1, int(max_pairs)))
+        cap = max(1, int(max_pairs))
 
-        if create_new_profile:
-            label = (new_profile_name or f"Imported ({format_detected})").strip()[:50]
-            slug = "imp-" + uuid.uuid4().hex[:8]
-            voice, openers = analyze_stylometry([p.user_followup for p in chosen])
-            target_profile = StyleProfile(
-                id=slug,
-                name=label,
-                handle="@" + slug[:12],
-                tagline=f"Learned from {len(chosen)} secondary follow-ups ({format_detected}).",
-                voice=voice,
-                signature_phrases=openers,
-                anti_patterns=["generic assistant phrasing"],
-                followup_habits=["inferred locally from chat history"],
-                avg_words_by_turn=analyze_turn_stylometry(chosen),
-                source="imported",
-                updated_at=now,
-            )
-            with self._connect() as conn:
+        new_pairs_added = 0
+        duplicates_skipped = 0
+        chosen: list[ExtractedPair] = []
+
+        with self._connect(write=True) as conn:
+            if create_new_profile:
+                label = (new_profile_name or f"Imported ({format_detected})").strip()[:50]
+                slug = "imp-" + uuid.uuid4().hex[:8]
+                target_profile = StyleProfile(
+                    id=slug,
+                    name=label,
+                    handle="@" + slug[:12],
+                    tagline=f"Learned from local secondary follow-ups ({format_detected}).",
+                    voice=VoiceStyle(),
+                    signature_phrases=[],
+                    anti_patterns=["generic assistant phrasing"],
+                    followup_habits=["inferred locally from chat history"],
+                    avg_words_by_turn={},
+                    source="imported",
+                    updated_at=now,
+                )
                 self._upsert_profile_conn(conn, target_profile)
                 conn.execute(
                     "INSERT OR REPLACE INTO kv_settings(key, value) VALUES (?, ?)",
                     ("active_profile_id", target_profile.id),
                 )
-        else:
-            target_profile = self.get_profile(profile_id)
+            else:
+                pid = profile_id
+                if not pid:
+                    srow = conn.execute("SELECT value FROM kv_settings WHERE key = 'active_profile_id'").fetchone()
+                    pid = srow["value"] if srow else "alex-builder"
+                row = conn.execute("SELECT * FROM profiles WHERE id = ?", (pid,)).fetchone()
+                if row is None:
+                    row = conn.execute("SELECT * FROM profiles ORDER BY updated_at DESC LIMIT 1").fetchone()
+                if row is None:
+                    raise RuntimeError("No profiles found in LocalStore")
+                target_profile = self._row_to_profile(row)
 
-        new_pairs_added = 0
-        duplicates_skipped = 0
-        with self._connect() as conn:
             existing_ids = {
                 row["id"]
                 for row in conn.execute(
                     "SELECT id FROM examples WHERE profile_id = ?", (target_profile.id,)
                 ).fetchall()
             }
-            for idx, pair in enumerate(chosen):
+            followup_counts: dict[str, int] = defaultdict(int)
+            for row in conn.execute(
+                "SELECT lower(user_followup) AS uf, COUNT(*) AS c FROM examples WHERE profile_id = ? GROUP BY uf",
+                (target_profile.id,),
+            ).fetchall():
+                followup_counts[" ".join((row["uf"] or "").split())] = int(row["c"])
+
+            # 1) Deduplicate against DB & batch FIRST so large source #1 never starves source #2..N.
+            seen_batch_ids: set[str] = set()
+            fresh_pairs: list[tuple[str, ExtractedPair]] = []
+            weight_bumps: dict[str, int] = defaultdict(int)
+            for pair in pairs:
                 ex_id = self._example_dedupe_id(target_profile.id, pair.assistant_context, pair.user_followup)
-                if ex_id in existing_ids:
+                if ex_id in existing_ids or ex_id in seen_batch_ids:
                     duplicates_skipped += 1
                     continue
-                existing_ids.add(ex_id)
+                norm_u = " ".join((pair.user_followup or "").lower().split())
+                if followup_counts.get(norm_u, 0) >= 2:
+                    weight_bumps[norm_u] += 1
+                    duplicates_skipped += 1
+                    continue
+                followup_counts[norm_u] = followup_counts.get(norm_u, 0) + 1
+                seen_batch_ids.add(ex_id)
+                fresh_pairs.append((ex_id, pair))
+
+            # Bump weight slightly for repeated habits so user signature phrasing surfaces naturally.
+            for norm_u, extra in weight_bumps.items():
+                conn.execute(
+                    "UPDATE examples SET weight = MIN(3.0, weight + ?) WHERE profile_id = ? AND lower(trim(user_followup)) = ?",
+                    (min(0.6, extra * 0.15), target_profile.id, norm_u),
+                )
+
+            # 2) Round-robin balance across (surface, turn_stage) up to max_pairs.
+            if len(fresh_pairs) <= cap:
+                selected_items = fresh_pairs
+            else:
+                buckets: dict[tuple[str, str], list[tuple[str, ExtractedPair]]] = defaultdict(list)
+                for item in fresh_pairs:
+                    _, p = item
+                    buckets[(p.surface, p.turn_stage)].append(item)
+                bucket_keys = sorted(buckets.keys())
+                selected_items = []
+                idx = 0
+                while len(selected_items) < cap:
+                    added = False
+                    for bk in bucket_keys:
+                        b = buckets[bk]
+                        if idx < len(b):
+                            selected_items.append(b[idx])
+                            added = True
+                            if len(selected_items) >= cap:
+                                break
+                    if not added:
+                        break
+                    idx += 1
+
+            # 3) Preserve chronological recency (idx=0 is newest -> largest timestamp).
+            for idx, (ex_id, pair) in enumerate(selected_items):
+                chosen.append(pair)
                 new_pairs_added += 1
                 ex = FollowUpExample(
                     id=ex_id,
@@ -599,14 +859,24 @@ class LocalStore:
                     tags=[source_tag, format_detected.split("_")[0], f"t{min(4, pair.turn_number)}"],
                     source="imported",
                     weight=1.25,
-                    created_at=now + idx * 0.001,
+                    created_at=now - idx * 0.001,
                     turn_number=pair.turn_number,
                     turn_stage=pair.turn_stage,
                     prior_user_prompt=pair.prior_user_prompt,
                 )
                 self._insert_example_conn(conn, ex)
 
+            if create_new_profile:
+                target_profile.tagline = f"Learned from {max(new_pairs_added, len(chosen))} secondary follow-ups ({format_detected})."
             target_profile = self._refresh_stylometry_conn(conn, target_profile, now)
+            total_ex = int(
+                conn.execute("SELECT COUNT(*) FROM examples WHERE profile_id = ?", (target_profile.id,)).fetchone()[0]
+            )
+
+        self._invalidate_cache(target_profile.id)
+        if create_new_profile:
+            with self._cache_lock:
+                self._active_profile_id_cache = target_profile.id
 
         return {
             "format_detected": format_detected,
@@ -627,9 +897,9 @@ class LocalStore:
                     "turn_stage": p.turn_stage,
                     "prior_user_prompt": p.prior_user_prompt,
                 }
-                for p in chosen[:5]
+                for p in (chosen or pairs)[:5]
             ],
-            "total_examples": self.count_examples(target_profile.id),
+            "total_examples": total_ex,
         }
 
     def import_history(
@@ -728,7 +998,7 @@ class LocalStore:
         prior = (prior_user_prompt or "").strip()[:220]
 
         saved_example_id: str | None = None
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             conn.execute(
                 """
                 INSERT INTO feedback_events(
@@ -785,6 +1055,12 @@ class LocalStore:
                     if action in ("accepted_edited", "manual"):
                         self._refresh_stylometry_conn(conn, profile, now)
 
+            total_ex = int(
+                conn.execute("SELECT COUNT(*) FROM examples WHERE profile_id = ?", (profile.id,)).fetchone()[0]
+            )
+
+        self._invalidate_cache(profile.id)
+
         return {
             "ok": True,
             "profile_id": profile.id,
@@ -792,7 +1068,7 @@ class LocalStore:
             "turn_number": turn_num,
             "turn_stage": classify_turn_stage(turn_num),
             "saved_example_id": saved_example_id,
-            "total_examples": self.count_examples(profile.id),
+            "total_examples": total_ex,
         }
 
     def stats(self, profile_id: str | None = None) -> dict:

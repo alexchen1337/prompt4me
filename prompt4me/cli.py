@@ -1,43 +1,47 @@
-"""CLI entrypoint for prompt4me."""
+"""CLI entrypoint for prompt4me (lazy imports, UTF-8 Windows safe, doctor, self-healing desktop)."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 import json
+import os
+import platform
+import shutil
+import socket
+import subprocess
 import sys
+import time
 from pathlib import Path
 
-import httpx
-import uvicorn
-
-from .adapters import parse_antigravity_transcript_messages, watch_transcript_file
 from .config import load_settings
-from .models import list_model_specs
-from .personalization import (
-    STYLE_EXTRACTOR_META_PROMPT,
-    LocalStore,
-    build_bookmarklet,
-    build_console_snippet,
-    discover_sources,
-)
+
+
+def _configure_stdio_utf8() -> None:
+    """Prevent UnicodeEncodeError on Windows PowerShell 5.1 CP1252 consoles."""
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
 
 
 def _cmd_setup(args: argparse.Namespace) -> int:
-    # Reuse scripts/setup_llama.py logic via import.
-    repo_scripts = Path(__file__).resolve().parent.parent / "scripts"
-    sys.path.insert(0, str(repo_scripts))
-    import setup_llama  # type: ignore[import-not-found]
+    from .setup_runtime import main as setup_main
 
     argv = ["--models", *args.models]
     if args.skip_llama:
         argv.append("--skip-llama")
     if args.force:
         argv.append("--force")
-    return setup_llama.main(argv)
+    return setup_main(argv)
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
     settings = load_settings()
     host = args.host or settings.daemon_host
     port = args.port or settings.daemon_port
@@ -47,11 +51,15 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
 
 def _cmd_meta_prompt(_args: argparse.Namespace) -> int:
+    from .personalization import STYLE_EXTRACTOR_META_PROMPT
+
     print(STYLE_EXTRACTOR_META_PROMPT)
     return 0
 
 
 def _cmd_models(_args: argparse.Namespace) -> int:
+    from .models import list_model_specs
+
     settings = load_settings()
     for spec in list_model_specs():
         d = spec.to_dict(settings.models_dir)
@@ -60,7 +68,53 @@ def _cmd_models(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_doctor(_args: argparse.Namespace) -> int:
+    from .models import list_model_specs
+    from .personalization import discover_sources
+
+    settings = load_settings()
+    repo_root = Path(__file__).resolve().parent.parent
+    desktop_dir = repo_root / "desktop"
+    print(f"prompt4me doctor ({platform.system()} {platform.machine()}, Python {sys.version.split()[0]})")
+    print(f"  Home dir       : {settings.home_dir}")
+    print(f"  llama-server   : {'OK' if settings.llama_server_bin.exists() else 'MISSING (run: prompt4me setup)'} ({settings.llama_server_bin})")
+    installed = [s.id for s in list_model_specs() if s.to_dict(settings.models_dir)["installed"]]
+    print(f"  Models         : {', '.join(installed) if installed else 'NONE (Tier-0 Instant works; run: prompt4me setup)'}")
+    node_ok = shutil.which("node") is not None
+    print(f"  Node.js        : {'OK' if node_ok else 'MISSING (needed for floating pill)'}")
+    try:
+        ecmd = _resolve_electron_command(desktop_dir)
+        print(f"  Electron pill  : OK ({ecmd[0]})")
+    except FileNotFoundError as exc:
+        print(f"  Electron pill  : MISSING ({exc})")
+
+    # Check port availability
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind((settings.daemon_host, settings.daemon_port))
+        print(f"  Port {settings.daemon_port}     : free")
+    except OSError:
+        print(f"  Port {settings.daemon_port}     : in use (likely prompt4me daemon already running)")
+    finally:
+        s.close()
+
+    if platform.system().lower() == "linux":
+        print(f"  X11 tools      : xdotool={'OK' if shutil.which('xdotool') else 'MISSING'}, xclip={'OK' if shutil.which('xclip') else 'MISSING'}")
+    elif platform.system().lower() == "darwin":
+        print("  Accessibility  : grant Terminal/Electron Accessibility permission in System Settings to paste drafts")
+
+    sources = discover_sources(include_downloads=True)
+    found = [(src["label"], src["file_count"]) for src in sources if src["available"]]
+    if found:
+        print("  Local histories: " + ", ".join(f"{lbl} ({cnt})" for lbl, cnt in found))
+    else:
+        print("  Local histories: none found yet (use Web Chat Sync in Studio for Claude/ChatGPT/Gemini)")
+    return 0
+
+
 def _cmd_import(args: argparse.Namespace) -> int:
+    from .personalization import LocalStore
+
     settings = load_settings()
     store = LocalStore(settings.db_path)
     path = Path(args.file).expanduser()
@@ -79,6 +133,8 @@ def _cmd_import(args: argparse.Namespace) -> int:
 
 
 def _cmd_harvest(args: argparse.Namespace) -> int:
+    from .personalization import LocalStore, discover_sources
+
     include_downloads = not args.no_downloads
     if args.dry_run:
         sources = discover_sources(include_downloads=include_downloads)
@@ -87,7 +143,7 @@ def _cmd_harvest(args: argparse.Namespace) -> int:
         else:
             print("Discovered local history sources:")
             for s in sources:
-                mark = "✓" if s["available"] else "·"
+                mark = "+" if s["available"] else "."
                 print(f"  {mark} {s['label']:20s}  {s['file_count']:3d} file(s)  [{s['id']}]  {s['hint']}")
         return 0
 
@@ -107,7 +163,7 @@ def _cmd_harvest(args: argparse.Namespace) -> int:
     else:
         print(
             f"[prompt4me] Harvested {result['total_files_scanned']} file(s), "
-            f"{result['conversations_scanned']} conversation(s) → "
+            f"{result['conversations_scanned']} conversation(s) -> "
             f"+{result['new_pairs_added']} new follow-up(s) "
             f"({result['duplicates_skipped']} duplicate(s) skipped, "
             f"{result['opening_prompts_skipped']} opening prompt(s) skipped)."
@@ -120,8 +176,7 @@ def _cmd_harvest(args: argparse.Namespace) -> int:
 
 
 def _cmd_web_sync(args: argparse.Namespace) -> int:
-    import platform
-    import subprocess
+    from .personalization import build_bookmarklet, build_console_snippet
 
     settings = load_settings()
     host = args.host or settings.daemon_host
@@ -135,20 +190,34 @@ def _cmd_web_sync(args: argparse.Namespace) -> int:
     if args.copy:
         copied = False
         sys_name = platform.system().lower()
-        cmds = (
-            [["pbcopy"]]
-            if sys_name == "darwin"
-            else [["xclip", "-i", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]]
-            if sys_name == "linux"
-            else [["clip"]]
-        )
-        for cmd in cmds:
+        if sys_name == "windows":
             try:
-                subprocess.run(cmd, input=output, text=True, check=True, timeout=2.0)
-                copied = True
-                break
+                from .adapters.os_injector import _win_write_clipboard
+
+                copied = _win_write_clipboard(output)
             except Exception:
-                continue
+                copied = False
+        else:
+            cmds = (
+                [["pbcopy"]]
+                if sys_name == "darwin"
+                else [["xclip", "-i", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]]
+            )
+            for cmd in cmds:
+                try:
+                    subprocess.run(
+                        cmd,
+                        input=output,
+                        text=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        check=True,
+                        timeout=2.0,
+                    )
+                    copied = True
+                    break
+                except Exception:
+                    continue
         if copied:
             kind = "bookmarklet URL" if args.bookmarklet else "DevTools console snippet"
             print(f"[prompt4me] Copied {kind} to clipboard. Paste it into Claude.ai, ChatGPT, or Gemini.", file=sys.stderr)
@@ -158,6 +227,8 @@ def _cmd_web_sync(args: argparse.Namespace) -> int:
 
 
 def _cmd_predict(args: argparse.Namespace) -> int:
+    import httpx
+
     settings = load_settings()
     text = sys.stdin.read() if args.stdin else (args.text or "")
     text = text.strip()
@@ -168,13 +239,21 @@ def _cmd_predict(args: argparse.Namespace) -> int:
         "surface": args.surface,
         "messages": [{"role": "assistant", "content": text}],
         "draft_prefix": args.prefix or "",
+        "mode": args.mode,
     }
     if args.profile:
         payload["profile_id"] = args.profile
     if args.model:
         payload["model_id"] = args.model
-    r = httpx.post(f"{settings.daemon_base_url}/api/v1/predict", json=payload, timeout=30.0)
-    r.raise_for_status()
+    try:
+        r = httpx.post(f"{settings.daemon_base_url}/api/v1/predict", json=payload, timeout=30.0, trust_env=False)
+        r.raise_for_status()
+    except httpx.ConnectError:
+        print(
+            "[prompt4me] Daemon offline. Start it with: prompt4me desktop (or prompt4me serve)",
+            file=sys.stderr,
+        )
+        return 1
     data = r.json()
     if args.json:
         print(json.dumps(data, indent=2))
@@ -183,35 +262,45 @@ def _cmd_predict(args: argparse.Namespace) -> int:
         for alt in data.get("alternates", []):
             print(f"  alt: {alt}")
         tel = data.get("telemetry", {})
-        print(f"  [{tel.get('model_name')} · {tel.get('latency_ms'):.0f}ms · local]")
+        print(f"  [{tel.get('engine')} · {tel.get('latency_ms', 0):.1f}ms · local]")
     return 0
 
 
 def _cmd_watch_antigravity(args: argparse.Namespace) -> int:
+    import httpx
+    from .adapters import watch_transcript_file
+
     settings = load_settings()
     path = Path(args.transcript).expanduser()
     print(f"[prompt4me] Watching Antigravity transcript: {path}", flush=True)
 
-    async def on_turn(messages):
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            r = await client.post(
-                f"{settings.daemon_base_url}/api/v1/predict",
-                json={"surface": "antigravity", "messages": [m.model_dump() for m in messages]},
-            )
-            if r.status_code == 200:
-                d = r.json()
-                print(f"\n> {d['primary']}", flush=True)
-                for alt in d.get("alternates", []):
-                    print(f"  alt: {alt}", flush=True)
+    client = httpx.AsyncClient(timeout=30.0, trust_env=False)
 
-    asyncio.run(watch_transcript_file(path, on_turn))
+    async def _run() -> None:
+        async def on_turn(messages):
+            try:
+                r = await client.post(
+                    f"{settings.daemon_base_url}/api/v1/predict",
+                    json={"surface": "antigravity", "messages": [m.model_dump() for m in messages]},
+                )
+                if r.status_code == 200:
+                    d = r.json()
+                    print(f"\n> {d['primary']}", flush=True)
+                    for alt in d.get("alternates", []):
+                        print(f"  alt: {alt}", flush=True)
+            except httpx.ConnectError:
+                print("[prompt4me] Daemon offline — start with: prompt4me desktop", file=sys.stderr)
+
+        try:
+            await watch_transcript_file(path, on_turn)
+        finally:
+            await client.aclose()
+
+    asyncio.run(_run())
     return 0
 
 
 def _resolve_electron_command(desktop_dir: Path) -> list[str]:
-    import os
-    import shutil
-
     if os.name == "nt":
         electron_bin = desktop_dir / "node_modules" / "electron" / "dist" / "electron.exe"
     elif sys.platform == "darwin":
@@ -223,26 +312,40 @@ def _resolve_electron_command(desktop_dir: Path) -> list[str]:
         return [str(electron_bin), str(desktop_dir)]
 
     npm_bin = shutil.which("npm.cmd" if os.name == "nt" else "npm") or shutil.which("npm")
-    if npm_bin:
+    if npm_bin and (desktop_dir / "node_modules" / "electron").exists():
         return [npm_bin, "start"]
 
     raise FileNotFoundError(
-        "Could not find Electron binary or npm. Run: cd desktop && npm install && node node_modules/electron/install.js"
+        "Electron binary missing. Run in desktop/: npm install && node node_modules/electron/install.js"
     )
 
 
+def _port_in_use(host: str, port: int) -> bool:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind((host, port))
+        return False
+    except OSError:
+        return True
+    finally:
+        s.close()
+
+
 def _cmd_desktop(args: argparse.Namespace) -> int:
-    import os
-    import subprocess
-    import time
+    import httpx
+    from .engine.llama_server import _attach_win_job
 
     settings = load_settings()
     host = args.host or settings.daemon_host
     port = args.port or settings.daemon_port
+    daemon_url = f"http://{host}:{port}"
     repo_root = Path(__file__).resolve().parent.parent
     desktop_dir = repo_root / "desktop"
-    if not (desktop_dir / "node_modules" / "electron").exists():
-        print("[prompt4me] Electron not installed. Run: cd desktop && npm install && node node_modules/electron/install.js", file=sys.stderr)
+
+    try:
+        electron_cmd = _resolve_electron_command(desktop_dir)
+    except FileNotFoundError as exc:
+        print(f"[prompt4me] {exc}", file=sys.stderr)
         return 1
 
     env = os.environ.copy()
@@ -254,50 +357,88 @@ def _cmd_desktop(args: argparse.Namespace) -> int:
     if args.transcript:
         env["PROMPT4ME_ANTIGRAVITY_TRANSCRIPT"] = args.transcript
 
-    daemon_proc = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "prompt4me.server:app", "--host", host, "--port", str(port), "--log-level", "warning"],
-        env=env,
-        cwd=str(repo_root),
-    )
-    print(f"[prompt4me] Waiting for local daemon at http://{host}:{port}…", flush=True)
-    ready = False
-    for _ in range(90):
-        try:
-            r = httpx.get(f"http://{host}:{port}/api/v1/health", timeout=1.0)
-            if r.status_code == 200 and r.json()["engine"]["status"] == "ok":
-                ready = True
-                break
-        except Exception:
-            pass
-        time.sleep(0.25)
-    if not ready:
-        daemon_proc.terminate()
-        print("[prompt4me] Daemon failed to become ready.", file=sys.stderr)
-        return 1
+    daemon_proc: subprocess.Popen | None = None
+    pill_proc: subprocess.Popen | None = None
+    client = httpx.Client(timeout=1.0, trust_env=False)
 
-    print("[prompt4me] Launching always-on-top floating pill…", flush=True)
-    pill_env = env.copy()
-    pill_env["PROMPT4ME_DAEMON_URL"] = f"http://{host}:{port}"
     try:
-        electron_cmd = _resolve_electron_command(desktop_dir)
+        # Attach to an already-running prompt4me daemon instead of colliding on the port.
+        if _port_in_use(host, port):
+            try:
+                r = client.get(f"{daemon_url}/api/v1/health")
+                if r.status_code == 200 and "engine" in r.json():
+                    print(f"[prompt4me] Attached to running daemon at {daemon_url}", flush=True)
+                else:
+                    print(f"[prompt4me] Port {port} is already used by another app. Retry with --port 47825.", file=sys.stderr)
+                    return 1
+            except Exception:
+                print(f"[prompt4me] Port {port} is busy. Retry with --port 47825.", file=sys.stderr)
+                return 1
+        else:
+            daemon_proc = subprocess.Popen(
+                [sys.executable, "-m", "uvicorn", "prompt4me.server:app", "--host", host, "--port", str(port), "--log-level", "warning"],
+                env=env,
+                cwd=str(repo_root),
+            )
+            _attach_win_job(daemon_proc)
+            print(f"[prompt4me] Starting local daemon at {daemon_url}...", flush=True)
+            ready = False
+            for _ in range(60):
+                if daemon_proc.poll() is not None:
+                    print(f"[prompt4me] Daemon exited early (code {daemon_proc.returncode}). Run `prompt4me doctor`.", file=sys.stderr)
+                    return 1
+                try:
+                    r = client.get(f"{daemon_url}/api/v1/health")
+                    # Launch pill as soon as daemon responds (Tier-0 Instant works immediately while LLM warms!).
+                    if r.status_code == 200 and r.json().get("status") == "ok":
+                        ready = True
+                        break
+                except Exception:
+                    pass
+                time.sleep(0.15)
+            if not ready:
+                print("[prompt4me] Daemon failed to become ready. Run `prompt4me doctor`.", file=sys.stderr)
+                return 1
+
+        print("[prompt4me] Launching always-on-top floating pill...", flush=True)
+        pill_env = env.copy()
+        pill_env["PROMPT4ME_DAEMON_URL"] = daemon_url
         pill_proc = subprocess.Popen(electron_cmd, cwd=str(desktop_dir), env=pill_env)
+        _attach_win_job(pill_proc)
         return pill_proc.wait()
     except KeyboardInterrupt:
         return 0
     finally:
-        daemon_proc.terminate()
-        try:
-            daemon_proc.wait(timeout=6)
-        except subprocess.TimeoutExpired:
-            daemon_proc.kill()
+        client.close()
+        if pill_proc is not None and pill_proc.poll() is None:
+            pill_proc.terminate()
+            try:
+                pill_proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                pill_proc.kill()
+        if daemon_proc is not None and daemon_proc.poll() is None:
+            daemon_proc.terminate()
+            try:
+                daemon_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                daemon_proc.kill()
 
 
 def main(argv: list[str] | None = None) -> int:
+    _configure_stdio_utf8()
+    raw_argv = sys.argv[1:] if argv is None else argv
+    if not raw_argv:
+        print("prompt4me — zero-API-key local follow-up prompt predictor")
+        print("  1. prompt4me setup     (download llama-server + Qwen3 0.6B)")
+        print("  2. prompt4me desktop   (launch daemon + floating pill + auto-harvest)")
+        print("  3. prompt4me doctor    (check runtime, models, Electron, local histories)")
+        return 0
+
     parser = argparse.ArgumentParser(prog="prompt4me", description="Local follow-up prompt predictor (zero API keys).")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_setup = sub.add_parser("setup", help="Download llama-server and tiny GGUF models.")
-    p_setup.add_argument("--models", nargs="+", default=["qwen3.5-0.8b"])
+    p_setup.add_argument("--models", nargs="+", default=["qwen3-0.6b"])
     p_setup.add_argument("--skip-llama", action="store_true")
     p_setup.add_argument("--force", action="store_true")
     p_setup.set_defaults(func=_cmd_setup)
@@ -313,6 +454,9 @@ def main(argv: list[str] | None = None) -> int:
     p_desk.add_argument("--model", default=None)
     p_desk.add_argument("--transcript", default=None)
     p_desk.set_defaults(func=_cmd_desktop)
+
+    p_doc = sub.add_parser("doctor", help="Diagnose runtime, models, Electron, ports, and local AI histories.")
+    p_doc.set_defaults(func=_cmd_doctor)
 
     p_meta = sub.add_parser("meta-prompt", help="Print the copy-paste Style Extractor meta-prompt.")
     p_meta.set_defaults(func=_cmd_meta_prompt)
@@ -353,6 +497,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pred.add_argument("--profile", default=None)
     p_pred.add_argument("--model", default=None)
     p_pred.add_argument("--prefix", default="")
+    p_pred.add_argument("--mode", default="hybrid", choices=["instant", "hybrid", "llm"])
     p_pred.add_argument("--json", action="store_true")
     p_pred.set_defaults(func=_cmd_predict)
 
@@ -360,7 +505,7 @@ def main(argv: list[str] | None = None) -> int:
     p_watch.add_argument("transcript")
     p_watch.set_defaults(func=_cmd_watch_antigravity)
 
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
     return int(args.func(args))
 
 
