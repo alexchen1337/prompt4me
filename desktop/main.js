@@ -14,6 +14,8 @@ const {
   Tray,
 } = require("electron");
 const path = require("path");
+const http = require("http");
+const https = require("https");
 
 const DAEMON_URL = (process.env.PROMPT4ME_DAEMON_URL || "http://127.0.0.1:47821").replace(/\/$/, "");
 const IS_SOFTWARE_GL =
@@ -22,10 +24,11 @@ const IS_SOFTWARE_GL =
   process.env.DISPLAY === ":99";
 
 // Sleek shadow-safe inline prompt-strip canvas (28px side, 20px top, 26px bottom shadow margin).
-const PILL_WIDTH = 620;
-const PILL_HEIGHT = 154;
+const PILL_WIDTH = 700;
+const PILL_HEIGHT = 172;
 const SHADOW_TOP = 20;
 const SHADOW_BOTTOM = 26;
+const AUTO_FADE_MS = 20_000;
 const IS_MAC = process.platform === "darwin";
 const IS_LINUX = process.platform === "linux";
 
@@ -44,8 +47,13 @@ let alwaysShowIdle = process.env.PROMPT4ME_ALWAYS_SHOW_IDLE === "1";
 let tabAcceptEnabled = true;
 let tabArmed = false;
 let armedIsTerminal = null;
+let armedChoice = "primary";
 let escapeArmed = false;
+let cycleDownArmed = false;
+let cycleUpArmed = false;
 let armedPredictionId = "";
+let autoFadeTimer = null;
+let isPointerOverPill = false;
 let snapTop = false;
 let dragOriginCursor = null;
 let dragOriginBounds = null;
@@ -58,21 +66,65 @@ const TRAY_ICON_DATA_URL =
   "SElEQVR4nGNgoBAwMjAw/GfAAxgZGBgY/hPAf0wMjAwMDEwMDAwMTCB5JigfXQNGAY4B" +
   "w8IAQhoYjQFcYDQGDAUDA6MBACs4CQW83f5BAAAAAElFTkSuQmCC";
 
-async function daemonPost(endpoint, payload = {}) {
-  try {
-    const res = await fetch(`${DAEMON_URL}${endpoint}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      return { ok: false, status: res.status, error: data.detail || data.error || `HTTP ${res.status}` };
+function daemonPost(endpoint, payload = {}, timeoutMs = 8000) {
+  return new Promise((resolve) => {
+    let url;
+    try {
+      url = new URL(`${DAEMON_URL}${endpoint}`);
+    } catch (err) {
+      resolve({ ok: false, error: String(err) });
+      return;
     }
-    return data;
-  } catch (err) {
-    return { ok: false, error: String(err) };
-  }
+    const body = Buffer.from(JSON.stringify(payload), "utf8");
+    const transport = url.protocol === "https:" ? https : http;
+    const req = transport.request(
+      {
+        protocol: url.protocol,
+        hostname: url.hostname,
+        port: url.port || (url.protocol === "https:" ? 443 : 80),
+        path: `${url.pathname}${url.search}`,
+        method: "POST",
+        agent: false,
+        timeout: timeoutMs,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": body.length,
+          Connection: "close",
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => {
+          const raw = Buffer.concat(chunks).toString("utf8");
+          let data = {};
+          try {
+            data = raw ? JSON.parse(raw) : {};
+          } catch (_) {
+            data = {};
+          }
+          const status = res.statusCode || 0;
+          if (status >= 400 || status === 0) {
+            resolve({
+              ok: false,
+              status,
+              error: data.detail || data.error || `HTTP ${status}`,
+            });
+            return;
+          }
+          resolve(data);
+        });
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error(`daemonPost timed out after ${timeoutMs}ms (${endpoint})`));
+    });
+    req.on("error", (err) => {
+      resolve({ ok: false, error: String(err) });
+    });
+    req.write(body);
+    req.end();
+  });
 }
 
 function activeDisplay() {
@@ -166,7 +218,30 @@ function sendFlash(action) {
   pillWindow?.webContents.send("p4m:hotkey-flash", action);
 }
 
-function disarmTabShortcut() {
+function clearAutoFade() {
+  if (autoFadeTimer) {
+    clearTimeout(autoFadeTimer);
+    autoFadeTimer = null;
+  }
+}
+
+function scheduleAutoFade() {
+  clearAutoFade();
+  if (alwaysShowIdle) return;
+  autoFadeTimer = setTimeout(() => {
+    if (isPointerOverPill) {
+      scheduleAutoFade();
+      return;
+    }
+    disarmTabShortcut({ silent: false });
+    if (pillWindow && !pillWindow.isDestroyed()) {
+      pillWindow.hide();
+    }
+  }, AUTO_FADE_MS);
+}
+
+function disarmTabShortcut({ silent = false } = {}) {
+  clearAutoFade();
   if (tabArmed) {
     try { globalShortcut.unregister("Tab"); } catch (_) {}
     tabArmed = false;
@@ -175,8 +250,19 @@ function disarmTabShortcut() {
     try { globalShortcut.unregister("Escape"); } catch (_) {}
     escapeArmed = false;
   }
+  if (cycleDownArmed) {
+    try { globalShortcut.unregister("Alt+Down"); } catch (_) {}
+    cycleDownArmed = false;
+  }
+  if (cycleUpArmed) {
+    try { globalShortcut.unregister("Alt+Up"); } catch (_) {}
+    cycleUpArmed = false;
+  }
   armedIsTerminal = null;
-  pillWindow?.webContents.send("p4m:tab-armed", false);
+  armedChoice = "primary";
+  if (!silent) {
+    pillWindow?.webContents.send("p4m:tab-armed", false);
+  }
 }
 
 function armTabShortcut(isTerminal, predictionId) {
@@ -188,19 +274,21 @@ function armTabShortcut(isTerminal, predictionId) {
     escapeArmed
   ) {
     armedPredictionId = predictionId || "";
+    scheduleAutoFade();
     pillWindow?.webContents.send("p4m:tab-armed", Boolean(tabArmed));
     return;
   }
   armedPredictionId = predictionId || "";
-  disarmTabShortcut();
+  disarmTabShortcut({ silent: true });
   // Never hijack shell Tab completion in terminals!
   if (wantTab) {
     try {
       tabArmed = globalShortcut.register("Tab", () => {
         const pid = armedPredictionId;
-        disarmTabShortcut();
-        sendFlash("primary");
-        daemonPost("/api/v1/desktop/accept", { choice: "primary", prediction_id: pid });
+        const choice = armedChoice || "primary";
+        disarmTabShortcut({ silent: true });
+        sendFlash(choice);
+        daemonPost("/api/v1/desktop/accept", { choice, prediction_id: pid });
       });
     } catch (_) {
       tabArmed = false;
@@ -208,7 +296,7 @@ function armTabShortcut(isTerminal, predictionId) {
   }
   try {
     escapeArmed = globalShortcut.register("Escape", () => {
-      disarmTabShortcut();
+      disarmTabShortcut({ silent: false });
       daemonPost("/api/v1/desktop/dismiss", {});
       if (!alwaysShowIdle && pillWindow && !pillWindow.isDestroyed()) {
         pillWindow.hide();
@@ -217,7 +305,25 @@ function armTabShortcut(isTerminal, predictionId) {
   } catch (_) {
     escapeArmed = false;
   }
+  try {
+    cycleDownArmed = globalShortcut.register("Alt+Down", () => {
+      scheduleAutoFade();
+      pillWindow?.webContents.send("p4m:cycle-choice", 1);
+    });
+  } catch (_) {
+    cycleDownArmed = false;
+  }
+  try {
+    cycleUpArmed = globalShortcut.register("Alt+Up", () => {
+      scheduleAutoFade();
+      pillWindow?.webContents.send("p4m:cycle-choice", -1);
+    });
+  } catch (_) {
+    cycleUpArmed = false;
+  }
   armedIsTerminal = wantTerminal;
+  armedChoice = "primary";
+  scheduleAutoFade();
   pillWindow?.webContents.send("p4m:tab-armed", Boolean(tabArmed));
 }
 
@@ -277,7 +383,7 @@ function createPillWindow() {
   });
 
   pillWindow.on("show", raisePill);
-  pillWindow.on("hide", disarmTabShortcut);
+  pillWindow.on("hide", () => disarmTabShortcut());
   pillWindow.on("closed", () => {
     disarmTabShortcut();
     pillWindow = null;
@@ -296,9 +402,10 @@ function registerShortcuts() {
   const shortcuts = [
     ["CommandOrControl+Shift+Space", () => {
       const pid = armedPredictionId;
-      disarmTabShortcut();
-      sendFlash("primary");
-      daemonPost("/api/v1/desktop/accept", { choice: "primary", prediction_id: pid });
+      const choice = armedChoice || "primary";
+      disarmTabShortcut({ silent: true });
+      sendFlash(choice);
+      daemonPost("/api/v1/desktop/accept", { choice, prediction_id: pid });
     }],
     ["CommandOrControl+Alt+1", () => {
       const pid = armedPredictionId;
@@ -443,6 +550,18 @@ ipcMain.on("p4m:set-click-through", (_evt, ignore) => {
   } catch (_) {}
 });
 
+ipcMain.on("p4m:selected-choice", (_evt, choice) => {
+  armedChoice = String(choice || "primary");
+  scheduleAutoFade();
+});
+
+ipcMain.on("p4m:hover-state", (_evt, hovered) => {
+  isPointerOverPill = Boolean(hovered);
+  if (!isPointerOverPill && (tabArmed || escapeArmed)) {
+    scheduleAutoFade();
+  }
+});
+
 ipcMain.on("p4m:drag-start", () => {
   if (!pillWindow || pillWindow.isDestroyed()) return;
   dragOriginCursor = screen.getCursorScreenPoint();
@@ -473,7 +592,7 @@ ipcMain.on("p4m:snap-position", () => {
 ipcMain.on("p4m:set-focusable", (_evt, focusable) => {
   if (!pillWindow || pillWindow.isDestroyed()) return;
   try {
-    if (focusable) disarmTabShortcut();
+    if (focusable) disarmTabShortcut({ silent: false });
     pillWindow.setFocusable(Boolean(focusable));
     if (focusable) pillWindow.focus();
   } catch (_) {}
@@ -487,8 +606,8 @@ ipcMain.handle("p4m:copy", async (_evt, text) => {
 });
 
 ipcMain.handle("p4m:accept", async (_evt, payload) => {
-  disarmTabShortcut();
-  return await daemonPost("/api/v1/desktop/accept", payload || { choice: "primary", prediction_id: armedPredictionId });
+  disarmTabShortcut({ silent: true });
+  return await daemonPost("/api/v1/desktop/accept", payload || { choice: armedChoice || "primary", prediction_id: armedPredictionId });
 });
 
 ipcMain.handle("p4m:dismiss", async () => {

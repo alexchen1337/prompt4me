@@ -157,7 +157,11 @@ def _claude_code_paths(home: Path, *, include_env_and_wsl: bool = False) -> list
                 except OSError:
                     pass
 
-    return _dedupe_paths(found)
+    deduped = _dedupe_paths(found)
+    # Keep rich session JSONL files (real assistant replies) ahead of history.jsonl backfill.
+    rich = [p for p in deduped if p.name.lower() != "history.jsonl"]
+    hist = [p for p in deduped if p.name.lower() == "history.jsonl"]
+    return rich + hist
 
 
 def _codex_paths(home: Path) -> list[Path]:
@@ -604,7 +608,12 @@ def _parse_single_source_path(source_id: str, path: Path) -> ParsedHistory:
         raw = _read_jsonl_capped(path)
         if path.name.lower() == "history.jsonl":
             return parse_claude_code_history_jsonl(raw)
-        return parse_claude_code_jsonl(raw)
+        parsed = parse_claude_code_jsonl(raw)
+        if parsed.conversations_scanned == 0:
+            from .importers import _detect_and_parse_jsonl
+
+            return _detect_and_parse_jsonl(raw)
+        return parsed
     if source_id == "codex":
         return parse_codex_jsonl(_read_jsonl_capped(path))
     if source_id == "antigravity":

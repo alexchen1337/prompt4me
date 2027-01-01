@@ -216,6 +216,7 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
                 tmux=True,
                 antigravity_transcript=os.environ.get("PROMPT4ME_ANTIGRAVITY_TRANSCRIPT") or None,
                 antigravity_enabled=True,
+                agent_logs=True,
             )
         yield
         for t in list(bg_tasks):
@@ -690,7 +691,9 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
 
     @app.get("/api/v1/harvest/claude-retention")
     async def harvest_claude_retention() -> dict:
-        return await asyncio.to_thread(inspect_claude_code_retention)
+        data = await asyncio.to_thread(inspect_claude_code_retention)
+        data["sync_summary"] = await asyncio.to_thread(store.get_synced_summary)
+        return data
 
     @app.post("/api/v1/harvest/protect-claude-retention")
     async def harvest_protect_claude_retention(req: ClaudeRetentionProtectRequest) -> dict:
@@ -835,12 +838,13 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
 
     @app.post("/api/v1/desktop/watchers")
     async def desktop_watchers(body: dict) -> dict:
-        if not desktop._running and any(body.get(k) for k in ("clipboard", "tmux", "antigravity_enabled", "antigravity_transcript")):
+        if not desktop._running and any(body.get(k) for k in ("clipboard", "tmux", "antigravity_enabled", "antigravity_transcript", "agent_logs")):
             await desktop.start(
                 clipboard=bool(body.get("clipboard", True)),
                 tmux=bool(body.get("tmux", True)),
                 antigravity_transcript=body.get("antigravity_transcript"),
                 antigravity_enabled=bool(body.get("antigravity_enabled", True)),
+                agent_logs=bool(body.get("agent_logs", True)),
             )
             return desktop.status()
         return await desktop.configure(
@@ -848,6 +852,7 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
             tmux=body.get("tmux"),
             antigravity_transcript=body.get("antigravity_transcript"),
             antigravity_enabled=body.get("antigravity_enabled"),
+            agent_logs=body.get("agent_logs"),
         )
 
     @app.post("/api/v1/desktop/accept")

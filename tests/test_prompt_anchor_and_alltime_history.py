@@ -367,10 +367,18 @@ def test_playwright_alltime_pagination_and_incremental_skip(tmp_path: Path):
                         route.fulfill(status=200, content_type="application/json", body=json.dumps({"items": page0_items, "total": 101}))
                     else:
                         route.fulfill(status=200, content_type="application/json", body=json.dumps({"items": [{"id": "g-p1", "title": "Page 1"}], "total": 101}))
+                elif url.startswith("https://chatgpt.com/backend-api/gizmos/snorlax/sidebar"):
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps({
+                        "items": [{"gizmo": {"gizmo": {"id": "g-proj"}}}]
+                    }))
+                elif url.startswith("https://chatgpt.com/backend-api/gizmos/g-proj/conversations"):
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps({
+                        "items": [{"id": "g-proj1", "title": "Project Chat"}]
+                    }))
                 elif url.startswith("https://chatgpt.com/backend-api/conversation/"):
                     cid = url.rsplit("/", 1)[-1]
                     chatgpt_detail_hits.append(cid)
-                    if cid in ("g-p0", "g-p1", "g-arch"):
+                    if cid in ("g-p0", "g-p1", "g-arch", "g-proj1"):
                         route.fulfill(
                             status=200,
                             content_type="application/json",
@@ -424,41 +432,131 @@ def test_playwright_alltime_pagination_and_incremental_skip(tmp_path: Path):
                             }
                         ]
                     }))
+                elif url == "https://claude.ai/v1/sessions":
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps({
+                        "data": [{"id": "ev-1", "title": "Events Fallback"}]
+                    }))
+                elif url == "https://claude.ai/v1/sessions/ev-1/events":
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps({
+                        "data": [
+                            {"role": "user", "content": "Open events session"},
+                            {"role": "assistant", "content": "Fetched session events"},
+                            {"role": "user", "content": "followup from v1 events fallback"},
+                        ]
+                    }))
                 else:
                     route.fulfill(status=404, body="")
 
             page.route("**/*", _router)
 
-            # Run 1 on ChatGPT: pulls page 0 + page 1 + archived!
+            # Run 1 on ChatGPT: pulls page 0 + page 1 + archived + project gizmo!
             page.goto("https://chatgpt.com/")
             page.evaluate(snippet)
             page.wait_for_function("() => window.__PROMPT4ME_LAST_SYNC__ && window.__PROMPT4ME_LAST_SYNC__.ok === true", timeout=15000)
             r1 = page.evaluate("() => window.__PROMPT4ME_LAST_SYNC__")
             assert r1["mode"] == "direct_post"
-            assert r1["result"]["new_pairs_added"] == 3
-            assert {"g-p0", "g-p1", "g-arch"}.issubset(set(chatgpt_detail_hits))
+            assert r1["result"]["new_pairs_added"] == 4
+            assert {"g-p0", "g-p1", "g-arch", "g-proj1"}.issubset(set(chatgpt_detail_hits))
 
-            # Run 2 on ChatGPT: synced-ids skips g-p0, g-p1, g-arch without refetching details!
+            # Run 2 on ChatGPT: synced-ids skips g-p0, g-p1, g-arch, g-proj1 without refetching details!
             chatgpt_detail_hits.clear()
             page.goto("https://chatgpt.com/")
             page.evaluate(snippet)
             page.wait_for_function("() => window.__PROMPT4ME_LAST_SYNC__ && window.__PROMPT4ME_LAST_SYNC__.ok === true", timeout=15000)
             r2 = page.evaluate("() => window.__PROMPT4ME_LAST_SYNC__")
-            assert r2["skippedExisting"] == 3
-            assert "g-p0" not in chatgpt_detail_hits
-            assert "g-p1" not in chatgpt_detail_hits
-            assert "g-arch" not in chatgpt_detail_hits
+            assert r2["skippedExisting"] == 4
+            for skip_id in ("g-p0", "g-p1", "g-arch", "g-proj1"):
+                assert skip_id not in chatgpt_detail_hits
 
-            # Run on Claude.ai: iterates BOTH org-a and org-b + Claude Code cloud sessions!
+            # Run on Claude.ai: iterates BOTH org-a and org-b + Claude Code cloud sessions + /v1/sessions/{id}/events!
             page.goto("https://claude.ai/")
             page.evaluate(snippet)
             page.wait_for_function("() => window.__PROMPT4ME_LAST_SYNC__ && window.__PROMPT4ME_LAST_SYNC__.ok === true", timeout=15000)
             rc = page.evaluate("() => window.__PROMPT4ME_LAST_SYNC__")
             assert rc["mode"] == "direct_post"
-            assert rc["result"]["new_pairs_added"] == 3
+            assert rc["result"]["new_pairs_added"] == 4
             assert set(claude_detail_hits) == {"c-a1", "c-b1"}
 
             browser.close()
     finally:
         server.should_exit = True
         thread.join(timeout=5)
+
+
+def test_claude_code_paths_orders_project_sessions_before_history_jsonl(tmp_path: Path):
+    import os
+
+    from prompt4me.personalization.harvester import _claude_code_paths
+
+    claude_dir = tmp_path / ".claude"
+    proj_dir = claude_dir / "projects" / "repo-a"
+    proj_dir.mkdir(parents=True)
+    hist_file = claude_dir / "history.jsonl"
+    sess_file = proj_dir / "sess-1.jsonl"
+    sess_file.write_text('{"type":"user","message":{"role":"user","content":"hi"}}\n', encoding="utf-8")
+    hist_file.write_text('{"display":"old","timestamp":1700000000000,"project":"/repo-a"}\n', encoding="utf-8")
+    # Make history.jsonl strictly NEWER than sess-1.jsonl to prove ordering is enforced!
+    now = time.time()
+    os.utime(sess_file, (now - 3600, now - 3600))
+    os.utime(hist_file, (now, now))
+
+    paths = _claude_code_paths(tmp_path)
+    assert paths[0].name == "sess-1.jsonl"
+    assert paths[-1].name == "history.jsonl"
+
+
+def test_agent_session_watcher_claude_code_and_codex_live_tail_and_passive_learning(tmp_path: Path):
+    import asyncio
+
+    from prompt4me.adapters.agent_watcher import AgentSessionWatcher
+
+    claude_proj = tmp_path / "claude" / "projects" / "app"
+    claude_proj.mkdir(parents=True)
+    codex_sess = tmp_path / "codex" / "sessions"
+    codex_sess.mkdir(parents=True)
+
+    claude_file = claude_proj / "live.jsonl"
+    codex_file = codex_sess / "rollout.jsonl"
+    claude_file.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": "Refactor cache"}}) + "\n", encoding="utf-8")
+    codex_file.write_text(json.dumps({"type": "event_msg", "payload": {"type": "user_message", "message": "Fix flaky test"}}) + "\n", encoding="utf-8")
+
+    asst_events = []
+    learned_events = []
+
+    async def _run():
+        watcher = AgentSessionWatcher(
+            poll_interval=0.08,
+            claude_projects_dir=tmp_path / "claude" / "projects",
+            codex_sessions_dir=codex_sess,
+        )
+
+        async def on_asst(src, msgs):
+            asst_events.append((src, msgs[-1].content))
+
+        async def on_user(src, asst_ctx, followup, tnum, prior):
+            learned_events.append((src, asst_ctx, followup, tnum, prior))
+
+        await watcher.start(on_assistant_turn=on_asst, on_user_followup=on_user)
+        try:
+            await asyncio.sleep(0.15)
+            with claude_file.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": "Removed Redis wrapper and kept cache flat."}}) + "\n")
+            with codex_file.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"type": "event_msg", "payload": {"type": "agent_message", "message": "Stabilized the timeout test and ran pytest."}}) + "\n")
+            await asyncio.sleep(0.3)
+
+            with claude_file.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"type": "user", "message": {"role": "user", "content": "nice, add a unit test and run pytest"}}) + "\n")
+            with codex_file.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"type": "event_msg", "payload": {"type": "user_message", "message": "show git diff then ship it"}}) + "\n")
+            await asyncio.sleep(0.35)
+        finally:
+            await watcher.stop()
+
+    asyncio.run(_run())
+    assert {s for s, _ in asst_events} == {"claude_code", "codex"}
+    learned_by_src = {e[0]: e for e in learned_events}
+    assert set(learned_by_src.keys()) == {"claude_code", "codex"}
+    assert learned_by_src["claude_code"][2] == "nice, add a unit test and run pytest"
+    assert learned_by_src["codex"][2] == "show git diff then ship it"
+

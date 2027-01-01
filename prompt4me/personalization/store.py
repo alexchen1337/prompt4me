@@ -747,6 +747,14 @@ class LocalStore:
             ).fetchall()
             return [str(r["conv_id"]) for r in rows]
 
+    def get_synced_summary(self) -> dict:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT source, COUNT(*) AS cnt FROM synced_conversations GROUP BY source"
+            ).fetchall()
+            by_source = {str(r["source"]): int(r["cnt"]) for r in rows}
+            return {"total_web_chats": sum(by_source.values()), "by_source": by_source}
+
     def record_synced_conversations(self, source: str, conv_ids: list[str]) -> None:
         clean_src = (source or "").strip().lower()
         ids = [str(cid).strip() for cid in conv_ids if cid and str(cid).strip()]

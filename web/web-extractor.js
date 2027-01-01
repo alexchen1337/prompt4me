@@ -367,6 +367,7 @@
           if (!stopRequested) {
             const codeEndpoints = [
               "/api/organizations/" + encodeURIComponent(orgId) + "/code_sessions?limit=100",
+              "/api/organizations/" + encodeURIComponent(orgId) + "/claude_code/sessions?limit=100",
               "/api/organizations/" + encodeURIComponent(orgId) + "/sessions?limit=100",
             ];
             for (const ep of codeEndpoints) {
@@ -419,9 +420,22 @@
           for (const sess of v1List) {
             if (stopRequested) break;
             const sid = sess && sess.id ? String(sess.id) : "";
-            if (!sid || seenIds.has("v1:" + sid) || syncedIds.has("v1:" + sid)) continue;
+            if (!sid || seenIds.has("v1:" + sid) || syncedIds.has("v1:" + sid)) {
+              if (syncedIds.has("v1:" + sid)) skippedExisting += 1;
+              continue;
+            }
             seenIds.add("v1:" + sid);
-            const msgs = parseClaudeMessagesArray(sess.messages || sess.events || []);
+            let msgs = parseClaudeMessagesArray(sess.messages || sess.events || []);
+            if (msgs.length < 2) {
+              try {
+                const evResp = await fetchWithRetry("/v1/sessions/" + encodeURIComponent(sid) + "/events", { credentials: "include" }, 1);
+                if (evResp.ok) {
+                  const evData = await evResp.json();
+                  const evArr = Array.isArray(evData) ? evData : (Array.isArray(evData && (evData.data || evData.events)) ? (evData.data || evData.events) : []);
+                  msgs = parseClaudeMessagesArray(evArr);
+                }
+              } catch (_) {}
+            }
             if (msgs.length >= 2) {
               totalFound += 1;
               await pushConversation({ id: "v1:" + sid, title: sess.title || "Claude Code Cloud", messages: msgs });
@@ -557,6 +571,71 @@
             }
           }
           if (opts.paceMs > 0 && i < allItems.length - 1) await SLEEP(opts.paceMs);
+        }
+
+        if (!stopRequested) {
+          try {
+            const gzResp = await fetchWithRetry("/backend-api/gizmos/snorlax/sidebar", { credentials: "include", headers }, 1);
+            if (gzResp.ok) {
+              const gzData = await gzResp.json();
+              const gzItems = Array.isArray(gzData && gzData.items) ? gzData.items : [];
+              for (const entry of gzItems) {
+                if (stopRequested) break;
+                const gid = (entry && entry.gizmo && entry.gizmo.gizmo && entry.gizmo.gizmo.id) || (entry && entry.gizmo && entry.gizmo.id) || (entry && entry.id) || "";
+                if (!gid) continue;
+                try {
+                  const gcResp = await fetchWithRetry("/backend-api/gizmos/" + encodeURIComponent(String(gid)) + "/conversations", { credentials: "include", headers }, 1);
+                  if (!gcResp.ok) continue;
+                  const gcData = await gcResp.json();
+                  const gcList = Array.isArray(gcData && gcData.items) ? gcData.items : [];
+                  for (const item of gcList) {
+                    if (stopRequested) break;
+                    const cid = item && item.id ? String(item.id) : "";
+                    if (!cid || seenIds.has(cid)) continue;
+                    seenIds.add(cid);
+                    if (syncedIds.has(cid)) {
+                      skippedExisting += 1;
+                      continue;
+                    }
+                    const dResp = await fetchWithRetry("/backend-api/conversation/" + encodeURIComponent(cid), { credentials: "include", headers }, 1);
+                    if (dResp.ok) {
+                      const d = await dResp.json();
+                      const msgs = linearizeChatGPTMapping(d.mapping, d.current_node);
+                      if (msgs.length >= 2) {
+                        totalFound += 1;
+                        await pushConversation({ id: cid, title: item.title || "ChatGPT Project", messages: msgs });
+                      }
+                    }
+                  }
+                } catch (_) {}
+              }
+            }
+          } catch (_) {}
+        }
+
+        if (!stopRequested) {
+          try {
+            const whResp = await fetchWithRetry("/backend-api/wham/tasks/list", { credentials: "include", headers }, 1);
+            if (whResp.ok) {
+              const whData = await whResp.json();
+              const tasks = Array.isArray(whData) ? whData : (Array.isArray(whData && (whData.items || whData.tasks)) ? (whData.items || whData.tasks) : []);
+              for (const task of tasks) {
+                if (stopRequested) break;
+                const tid = task && task.id ? String(task.id) : "";
+                if (!tid || seenIds.has("codex:" + tid) || syncedIds.has("codex:" + tid)) {
+                  if (syncedIds.has("codex:" + tid)) skippedExisting += 1;
+                  continue;
+                }
+                seenIds.add("codex:" + tid);
+                const rawTurns = task.messages || task.turns || [];
+                const msgs = parseClaudeMessagesArray(rawTurns);
+                if (msgs.length >= 2) {
+                  totalFound += 1;
+                  await pushConversation({ id: "codex:" + tid, title: task.title || "Codex Cloud", messages: msgs });
+                }
+              }
+            }
+          } catch (_) {}
         }
       }
     } catch (_) {}

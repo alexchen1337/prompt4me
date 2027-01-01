@@ -562,11 +562,21 @@ button, input, textarea, select {
 }
 
 .stage[data-surface="mobile"] .messages-container {
-  padding: 14px 16px 28px;
+  padding: 14px 16px 176px;
 }
 
 .stage[data-surface="mobile"] .composer-dock {
   padding: 0 14px 16px;
+}
+
+.stage[data-surface="mobile"] .p4m-pill-text {
+  font-size: 13px;
+  line-height: 1.32;
+}
+
+.stage[data-surface="mobile"] .p4m-keycap {
+  font-size: 10px;
+  padding: 2px 5px;
 }
 
 .stage[data-surface="mobile"] .p4m-pill-sub {

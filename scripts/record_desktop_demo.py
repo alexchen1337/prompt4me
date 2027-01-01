@@ -461,17 +461,35 @@ root.mainloop()
             if st4 is None:
                 st4 = _wait_for_new_prediction(prev_ts)
             print("  [Slack Native / Maya]", st4["last_prediction"]["primary"], flush=True)
-            time.sleep(1.6)
+            time.sleep(1.4)
             _raise_pill()
             subprocess.run(["xdotool", "mousemove", "20", "20"], env=_env(), capture_output=True)
-            time.sleep(0.35)
+            time.sleep(0.45)
             _screenshot("desktop_04_native_slack_gui.png")
-            # Real Tab autofill into native Tkinter reply box!
+            # Demonstrate Alt+Down / Alt+Up keyboard cycling across alternates, then real Tab autofill!
             _focus_window(wid_tk)
-            subprocess.run(["xdotool", "mousemove", "400", "575", "click", "1"], env=_env(), capture_output=True)
+            subprocess.run(["xdotool", "mousemove", "400", "606", "click", "1"], env=_env(), capture_output=True)
             time.sleep(0.15)
-            subprocess.run(["xdotool", "key", "Tab"], env=_env(), capture_output=True)
+            subprocess.run(["xdotool", "key", "--clearmodifiers", "Alt_L+Down"], env=_env(), capture_output=True)
+            time.sleep(0.85)
+            subprocess.run(["xdotool", "key", "--clearmodifiers", "Alt_L+Up"], env=_env(), capture_output=True)
+            subprocess.run(["xdotool", "keyup", "Alt_L", "Alt_R"], env=_env(), capture_output=True)
+            time.sleep(0.45)
+            pre_inj = httpx.get(f"{BASE_URL}/api/v1/desktop/status", timeout=2.0).json().get("last_injection")
+            subprocess.run(["xdotool", "key", "--clearmodifiers", "Tab"], env=_env(), capture_output=True)
             time.sleep(0.55)
+            post_inj = httpx.get(f"{BASE_URL}/api/v1/desktop/status", timeout=2.0).json().get("last_injection")
+            if not post_inj or post_inj == pre_inj:
+                print("  [Slack Native] Tab hotkey did not fire after Alt cycle; triggering debug check", flush=True)
+                elog = (tmp_path / "electron_demo.log").read_text(encoding="utf-8", errors="replace").strip()
+                if elog:
+                    print("  [electron.log]", elog[-500:], flush=True)
+            else:
+                print(
+                    "  [Slack Native injected]",
+                    f"{post_inj.get('target_label', '')} via {post_inj.get('method', '')} ({post_inj.get('inject_ms', 0)}ms)",
+                    flush=True,
+                )
             _raise_pill()
             time.sleep(1.8)
             _kill_proc(tk_proc)

@@ -786,14 +786,16 @@
       if (!r.ok) return;
       const d = await r.json();
       const histNote = d.history_jsonl_exists ? ` · ${d.history_jsonl_prompts} all-time prompts in history.jsonl` : "";
+      const webTotal = Number((d.sync_summary && d.sync_summary.total_web_chats) || 0);
+      const webNote = webTotal > 0 ? ` · ${webTotal} web chat(s) synced` : "";
       if (d.protected) {
-        els.claudeRetentionText.textContent = `Protected (${d.effective_cleanup_days} days retention)${histNote}`;
+        els.claudeRetentionText.textContent = `Protected (${d.effective_cleanup_days} days retention)${histNote}${webNote}`;
         if (els.protectClaudeBtn) {
           els.protectClaudeBtn.textContent = "Protected ✓";
           els.protectClaudeBtn.disabled = true;
         }
       } else {
-        els.claudeRetentionText.textContent = `Claude Code auto-deletes session logs after ${d.effective_cleanup_days} days${histNote}`;
+        els.claudeRetentionText.textContent = `Claude Code auto-deletes session logs after ${d.effective_cleanup_days} days${histNote}${webNote}`;
         if (els.protectClaudeBtn) {
           els.protectClaudeBtn.textContent = "Protect Future Logs";
           els.protectClaudeBtn.disabled = false;

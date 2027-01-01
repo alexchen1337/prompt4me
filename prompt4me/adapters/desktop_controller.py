@@ -8,6 +8,7 @@ from collections import OrderedDict
 from typing import Awaitable, Callable
 
 from ..schemas import ChatMessage, PredictRequest, PredictResponse, SurfaceType
+from .agent_watcher import AgentSessionWatcher
 from .antigravity_watcher import AntigravityTranscriptWatcher
 from .os_caret import AnchorRect, get_prompt_anchor
 from .os_clipboard import ClipboardWatcher
@@ -37,6 +38,7 @@ class DesktopController:
         self.clipboard_watcher = ClipboardWatcher(poll_interval=0.12)
         self.tmux_watcher = TmuxPaneWatcher(poll_interval=0.25, settle_polls=2)
         self.antigravity_watcher = AntigravityTranscriptWatcher(poll_interval=0.25)
+        self.agent_watcher = AgentSessionWatcher(poll_interval=0.5)
 
         self._window_task: asyncio.Task | None = None
         self._inflight_task: asyncio.Task | None = None
@@ -94,6 +96,7 @@ class DesktopController:
         tmux: bool = True,
         antigravity_transcript: str | None = None,
         antigravity_enabled: bool = True,
+        agent_logs: bool = True,
     ) -> None:
         self._running = True
         if not self._window_task or self._window_task.done():
@@ -103,6 +106,7 @@ class DesktopController:
             tmux=tmux,
             antigravity_transcript=antigravity_transcript,
             antigravity_enabled=antigravity_enabled,
+            agent_logs=agent_logs,
         )
 
     async def stop(self) -> None:
@@ -118,6 +122,7 @@ class DesktopController:
         await self.clipboard_watcher.stop()
         await self.tmux_watcher.stop()
         await self.antigravity_watcher.stop()
+        await self.agent_watcher.stop()
 
     async def configure(
         self,
@@ -126,6 +131,7 @@ class DesktopController:
         tmux: bool | None = None,
         antigravity_transcript: str | None = None,
         antigravity_enabled: bool | None = None,
+        agent_logs: bool | None = None,
     ) -> dict:
         if clipboard is True:
             await self.clipboard_watcher.start(self._on_clipboard_change)
@@ -151,6 +157,14 @@ class DesktopController:
             await self.antigravity_watcher.start(
                 self._on_antigravity_messages,
                 transcript_path=antigravity_transcript,
+            )
+
+        if agent_logs is False:
+            await self.agent_watcher.stop()
+        elif agent_logs is True:
+            await self.agent_watcher.start(
+                on_assistant_turn=self._on_agent_assistant_turn,
+                on_user_followup=self._on_agent_user_followup,
             )
         return self.status()
 
@@ -184,13 +198,9 @@ class DesktopController:
                     if win.surface == "antigravity":
                         self._last_antigravity_window = win
                     if window_switched:
-                        # Preempt stale generation and hide bar on unrelated/sensitive window switch.
+                        # Preempt stale generation and hide bar on ANY window switch so it never lingers.
                         self._cancel_inflight()
-                        if is_sensitive_window(win) or (
-                            self.last_prediction is not None
-                            and self.last_prediction.target_window_id
-                            and self.last_prediction.target_window_id != win.window_id
-                        ):
+                        if is_sensitive_window(win) or self.last_prediction is not None:
                             await self._broadcast("desktop_hide", {"reason": "window_switch", "window_id": win.window_id})
                     if changed:
                         anchor = await asyncio.to_thread(get_prompt_anchor, win)
@@ -412,6 +422,47 @@ class DesktopController:
             require_same_window=False,
         )
 
+    async def _on_agent_assistant_turn(self, source: str, messages: list[ChatMessage]) -> None:
+        if self.is_snoozed:
+            return
+        win = self.last_target_window
+        if is_sensitive_window(win):
+            return
+        surface: SurfaceType = "terminal" if (win and win.is_terminal) else ("claude" if source == "claude_code" else "terminal")
+        await self._predict_for_window(
+            win=win,
+            messages=messages,
+            surface_override=surface,
+            source_event=f"agent_log:{source}",
+            require_same_window=False,
+        )
+
+    async def _on_agent_user_followup(
+        self,
+        source: str,
+        assistant_context: str,
+        user_followup: str,
+        turn_number: int,
+        prior_user_prompt: str,
+    ) -> None:
+        if not assistant_context or not user_followup:
+            return
+        surface: SurfaceType = "claude" if source == "claude_code" else "terminal"
+        try:
+            await asyncio.to_thread(
+                self._record_feedback,
+                profile_id=None,
+                surface=surface,
+                action="manual",
+                assistant_context=assistant_context,
+                predicted_text="",
+                final_text=user_followup,
+                turn_number=turn_number,
+                prior_user_prompt=prior_user_prompt,
+            )
+        except Exception:
+            pass
+
     async def ingest_terminal(self, command: str = "", output: str = "", cwd: str = "") -> PredictResponse:
         win = self.last_target_window
         key = win.thread_key() if win else "terminal:shell"
@@ -604,6 +655,11 @@ class DesktopController:
                     "enabled": self.antigravity_watcher.enabled,
                     "path": str(self.antigravity_watcher.transcript_path) if self.antigravity_watcher.transcript_path else None,
                     "last_event_at": self.antigravity_watcher.last_event_at,
+                },
+                "agent_logs": {
+                    "enabled": self.agent_watcher.enabled,
+                    "paths": self.agent_watcher.tracked_paths,
+                    "last_event_at": self.agent_watcher.last_event_at,
                 },
             },
             "last_prediction": self.last_prediction.model_dump() if self.last_prediction else None,

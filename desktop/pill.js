@@ -35,6 +35,8 @@
   let profiles = [];
   let activeProfileId = null;
   let tabIsArmed = false;
+  let selectedIndex = 0;
+  let isAccepting = false;
   let isHovered = false;
   let hoverLockTimer = null;
   let upgradeLocked = false;
@@ -70,12 +72,24 @@
     }
   }
 
+  function resetInteractionState() {
+    isHovered = false;
+    isAccepting = false;
+    selectedIndex = 0;
+    upgradeLocked = false;
+    clearTimeout(hoverLockTimer);
+    els.pill.classList.remove("is-hovered");
+    api?.setHoverState(false);
+    api?.setSelectedChoice("primary");
+  }
+
   function dissolveAndHide() {
     clearTimeout(hideTimer);
     clearTimeout(toastTimer);
     clearTimeout(toastHardTimer);
     currentPrediction = null;
     pendingTier1 = null;
+    resetInteractionState();
     els.refinedBtn.hidden = true;
     els.pill.classList.add("exiting");
     hideTimer = setTimeout(() => {
@@ -85,11 +99,12 @@
     }, 135);
   }
 
-  function renderShortcut(altNum = null) {
+  function renderShortcut(altNum = null, { preferTab = false } = {}) {
     const mod = IS_MAC ? "⌘" : "Ctrl";
     if (altNum !== null) {
       els.shortcutPill.className = "shortcut-pill alt-hl";
-      els.shortcutPill.textContent = `${mod} ${IS_MAC ? "⌥" : "Alt"} ${altNum}`;
+      els.shortcutPill.textContent =
+        preferTab && tabIsArmed ? "Tab" : `${mod} ${IS_MAC ? "⌥" : "Alt"} ${altNum}`;
       return;
     }
     els.shortcutPill.className = "shortcut-pill";
@@ -186,9 +201,32 @@
     }
   }
 
+  function applySelectedChoice(idx) {
+    if (!currentPrediction) return;
+    const alts = (currentPrediction.alternates || []).slice(0, 2);
+    const total = 1 + alts.length;
+    selectedIndex = ((idx % total) + total) % total;
+    const choice = selectedIndex === 0 ? "primary" : `alt_${selectedIndex - 1}`;
+    const displayText = selectedIndex === 0 ? (currentPrediction.primary || "") : (alts[selectedIndex - 1] || "");
+    els.primaryText.textContent = displayText;
+    els.altsContainer.querySelectorAll(".alt-item").forEach((el, i) => {
+      el.classList.toggle("selected", i === selectedIndex - 1);
+    });
+    renderShortcut(selectedIndex === 0 ? null : selectedIndex, { preferTab: true });
+    api?.setSelectedChoice(choice);
+  }
+
   function renderPrediction(pred, { tier = 1, isUpgrade = false, prevText = "", anchor = null, win = null } = {}) {
     clearTimeout(toastTimer);
+    clearTimeout(toastHardTimer);
     clearTimeout(hideTimer);
+    if (!isUpgrade) {
+      resetInteractionState();
+    } else {
+      isAccepting = false;
+      selectedIndex = 0;
+      api?.setSelectedChoice("primary");
+    }
     currentPrediction = pred;
     pendingTier1 = null;
     els.refinedBtn.hidden = true;
@@ -234,8 +272,7 @@
       });
       btn.addEventListener("mouseleave", () => {
         if (currentPrediction) {
-          els.primaryText.textContent = currentPrediction.primary || "";
-          renderShortcut(null);
+          applySelectedChoice(selectedIndex);
         }
       });
       btn.addEventListener("click", (e) => {
@@ -432,6 +469,8 @@
   // Click-through everywhere outside the glass strip!
   els.pill.addEventListener("mouseenter", () => {
     isHovered = true;
+    els.pill.classList.add("is-hovered");
+    api?.setHoverState(true);
     clearTimeout(hoverLockTimer);
     hoverLockTimer = setTimeout(() => { upgradeLocked = true; }, 120);
     api?.setClickThrough(false);
@@ -439,6 +478,8 @@
 
   els.pill.addEventListener("mouseleave", () => {
     isHovered = false;
+    els.pill.classList.remove("is-hovered");
+    api?.setHoverState(false);
     clearTimeout(hoverLockTimer);
     upgradeLocked = false;
     if (!dragging && !isEditing) api?.setClickThrough(true);
@@ -474,9 +515,11 @@
   els.dragBar.addEventListener("pointercancel", endDrag);
   els.dragBar.addEventListener("dblclick", () => api?.snapPosition());
 
-  // 1-click autofill on primary text OR keycap
-  els.primaryBtn.addEventListener("click", () => doAccept("primary"));
-  els.shortcutPill.addEventListener("click", () => doAccept("primary"));
+  const currentChoiceKey = () => (selectedIndex === 0 ? "primary" : `alt_${selectedIndex - 1}`);
+
+  // 1-click autofill on primary text OR keycap (uses currently cycled choice)
+  els.primaryBtn.addEventListener("click", () => doAccept(currentChoiceKey()));
+  els.shortcutPill.addEventListener("click", () => doAccept(currentChoiceKey()));
   els.voiceBtn.addEventListener("click", cycleVoice);
   els.refinedBtn.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -517,10 +560,20 @@
   if (api) {
     api.onEdge((edge) => { els.stage.dataset.edge = edge || "bottom"; });
     api.onTabArmed((armed) => {
+      if (!armed && (isAccepting || els.pill.dataset.state === "injected")) {
+        return;
+      }
       tabIsArmed = Boolean(armed);
-      renderShortcut(null);
+      renderShortcut(selectedIndex === 0 ? null : selectedIndex, { preferTab: true });
+    });
+    api.onCycleChoice?.((dir) => {
+      if (!currentPrediction || isEditing || !dir) return;
+      applySelectedChoice(selectedIndex + (dir > 0 ? 1 : -1));
     });
     api.onHotkeyFlash((action) => {
+      if (action === "primary" || action === "alt_0" || action === "alt_1") {
+        isAccepting = true;
+      }
       if (action === "primary") {
         els.pill.classList.add("flash-primary");
         setTimeout(() => els.pill.classList.remove("flash-primary"), 130);

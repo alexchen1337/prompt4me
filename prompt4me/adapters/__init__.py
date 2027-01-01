@@ -1,5 +1,6 @@
 """Surface-agnostic context adapters and desktop OS integration for prompt4me."""
 
+from .agent_watcher import AgentSessionWatcher
 from .antigravity_adapter import parse_antigravity_transcript_messages, watch_transcript_file
 from .antigravity_watcher import AntigravityTranscriptWatcher, discover_latest_transcript
 from .clipboard_adapter import clipboard_text_to_messages
@@ -15,6 +16,7 @@ from .web_adapter import normalize_web_messages
 
 __all__ = [
     "ActiveWindow",
+    "AgentSessionWatcher",
     "AnchorRect",
     "AntigravityTranscriptWatcher",
     "ClipboardWatcher",
