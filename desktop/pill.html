@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>prompt4me-overlay</title>
+  <link rel="stylesheet" href="./pill.css" />
+</head>
+<body>
+  <div class="pill-wrap">
+    <div class="pill" id="pill" data-mode="idle" data-theme="light">
+      <!-- Idle compact bar -->
+      <div class="idle-row" id="idleRow">
+        <span class="dot"></span>
+        <span class="brand">prompt4me</span>
+        <span class="sep">·</span>
+        <span class="watching" id="watchingLabel">watching desktop</span>
+        <button type="button" class="pill-btn compact" id="idlePredictBtn">Predict <kbd>Ctrl+Shift+P</kbd></button>
+      </div>
+
+      <!-- Active prediction pill -->
+      <div class="active-body" id="activeBody">
+        <div class="meta-row">
+          <div class="meta-left">
+            <span class="dot"></span>
+            <span class="app-badge" id="appBadge">Antigravity</span>
+            <span class="turn-badge" id="turnBadge">Prompt #2 · Steer</span>
+          </div>
+          <div class="meta-right">
+            <select class="persona-select" id="personaSelect" aria-label="Writing style persona"></select>
+            <span class="telemetry" id="telemetryLabel">local</span>
+            <button type="button" class="icon-btn" id="refreshBtn" title="Predict now (Ctrl+Shift+P)">↻</button>
+            <button type="button" class="icon-btn" id="dismissBtn" title="Dismiss">×</button>
+          </div>
+        </div>
+
+        <div class="main-row">
+          <button type="button" class="primary-btn" id="primaryBtn" title="Inject into active window (never auto-sends)">
+            <span class="primary-text" id="primaryText">Waiting for AI reply…</span>
+            <kbd class="accept-kbd">Ctrl+Shift+Space</kbd>
+          </button>
+        </div>
+
+        <div class="sub-row">
+          <div class="alts" id="altsContainer"></div>
+          <span class="toast" id="toast" hidden></span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script src="./pill.js"></script>
+</body>
+</html>

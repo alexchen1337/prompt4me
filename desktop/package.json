@@ -1,0 +1,13 @@
+{
+  "name": "prompt4me-desktop",
+  "version": "0.1.0",
+  "description": "Always-on-top Wispr Flow floating pill overlay for prompt4me across any OS window.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "license": "Apache-2.0",
+  "devDependencies": {
+    "electron": "^35.0.0"
+  }
+}
