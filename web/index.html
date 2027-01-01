@@ -294,7 +294,7 @@
         </div>
         <nav class="studio-nav" role="tablist" aria-orientation="vertical">
           <button type="button" class="studio-nav-btn active" role="tab" aria-selected="true" data-tab="harvest" id="tabBtnHarvest">Local Agents</button>
-          <button type="button" class="studio-nav-btn" role="tab" aria-selected="false" data-tab="websync" id="tabBtnWebsync">Web Chat Sync</button>
+          <button type="button" class="studio-nav-btn" role="tab" aria-selected="false" data-tab="websync" id="tabBtnWebsync">All-Time Sync</button>
           <button type="button" class="studio-nav-btn" role="tab" aria-selected="false" data-tab="dna" id="tabBtnDna">Style Extractor</button>
           <button type="button" class="studio-nav-btn" role="tab" aria-selected="false" data-tab="import" id="tabBtnImport">Import File</button>
           <button type="button" class="studio-nav-btn" role="tab" aria-selected="false" data-tab="memory" id="tabBtnMemory">Learned Memory</button>
@@ -315,7 +315,7 @@
         <div class="studio-panel active" id="panelHarvest" role="tabpanel">
           <div class="studio-scroll">
             <div class="panel-intro">
-              <p>Read-only scan of standard local agent folders with SHA-1 deduplication. Opening prompts and tool noise are skipped.</p>
+              <p>Read-only scan of local agent logs including all-time <code>history.jsonl</code>, Claude Desktop, and WSL with SHA-1 deduplication.</p>
               <button type="button" class="btn-ghost small" id="refreshDiscoverBtn">Rescan</button>
             </div>
             <div class="harvest-list" id="harvestSourcesGrid">
@@ -332,33 +332,62 @@
           </div>
         </div>
 
-        <!-- Tab 2: Web Chat Sync -->
+        <!-- Tab 2: All-Time Sync -->
         <div class="studio-panel" id="panelWebsync" role="tabpanel">
           <div class="studio-scroll">
-            <p class="panel-intro-copy">Zero browser extension — runs inside your logged-in tab across <strong>claude.ai</strong>, <strong>chatgpt.com</strong>, <strong>gemini.google.com</strong>, <strong>perplexity.ai</strong>, <strong>grok.com</strong>, and <strong>deepseek</strong>.</p>
-            <div class="sync-row-steps">
-              <span><strong>1</strong> Copy snippet or drag bookmarklet</span>
-              <span><strong>2</strong> Run inside your chat tab</span>
-              <span><strong>3</strong> Syncs straight to local SQLite</span>
-            </div>
-            <div class="web-sync-actions">
-              <button type="button" class="btn-primary" id="copyWebExtractorBtn">Copy Web Extractor</button>
-              <a class="bookmarklet-pill" id="webBookmarkletLink" href="#" title="Drag this link to your browser bookmarks bar">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>
-                </svg>
-                Sync to prompt4me
-              </a>
-            </div>
-            <details class="csp-details">
-              <summary>Blocked by browser CSP? Paste manual payload</summary>
-              <textarea class="code-area" id="webSyncPasteInput" rows="4" placeholder="Paste PROMPT4ME_WEB_SYNC_V1:… payload here…"></textarea>
-            </details>
+            <section class="sync-group">
+              <div class="sync-group-title">All-Time Live Web Sync</div>
+              <p class="panel-intro-copy">Paginates every chat across <strong>claude.ai</strong> (all orgs + Claude Code Cloud), <strong>chatgpt.com</strong> (+ archived), <strong>gemini</strong>, <strong>perplexity</strong>, <strong>grok</strong>, and <strong>deepseek</strong>. Zero extension, skips already-synced chats.</p>
+              <div class="web-sync-actions">
+                <button type="button" class="btn-primary" id="copyWebExtractorBtn">Copy All-Time Extractor</button>
+                <a class="bookmarklet-pill" id="webBookmarkletLink" href="#" title="Drag this link to your browser bookmarks bar">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>
+                  </svg>
+                  Sync All-Time
+                </a>
+              </div>
+              <details class="csp-details">
+                <summary>Blocked by browser CSP? Paste manual payload</summary>
+                <textarea class="code-area" id="webSyncPasteInput" rows="3" placeholder="Paste PROMPT4ME_WEB_SYNC_V1:… payload here…"></textarea>
+              </details>
+            </section>
+
+            <section class="sync-group">
+              <div class="sync-group-title">Official Full-Archive Exports</div>
+              <div class="export-link-row">
+                <a class="export-link" href="https://chatgpt.com/#settings/DataControls" target="_blank" rel="noreferrer">ChatGPT Data Export ↗</a>
+                <a class="export-link" href="https://claude.ai/settings/data-privacy-controls" target="_blank" rel="noreferrer">Claude Data Export ↗</a>
+                <a class="export-link" href="https://claude.ai/code" target="_blank" rel="noreferrer">Claude Code Cloud ↗</a>
+                <a class="export-link" href="https://takeout.google.com/" target="_blank" rel="noreferrer">Google Takeout ↗</a>
+              </div>
+              <span class="sync-group-note">Drop any exported <code>.zip</code> (including multi-shard ChatGPT exports) into Import File or <code>~/Downloads</code>.</span>
+            </section>
+
+            <section class="sync-group">
+              <div class="sync-group-head">
+                <div>
+                  <div class="sync-group-title">Claude Code Retention Guard</div>
+                  <div class="sync-group-note" id="claudeRetentionText">Checking ~/.claude/settings.json…</div>
+                </div>
+                <button type="button" class="btn-secondary small" id="protectClaudeBtn">Protect Future Logs</button>
+              </div>
+            </section>
+
+            <section class="sync-group">
+              <div class="sync-group-title">Pull Other Machines via SSH</div>
+              <div class="ssh-row">
+                <input type="text" class="text-input-compact" id="sshHostsInput" placeholder="macbook.local, user@devbox" aria-label="SSH hosts comma-separated" />
+                <button type="button" class="btn-secondary small" id="runSshHarvestBtn">Pull via SSH</button>
+              </div>
+              <span class="sync-group-note">Read-only pull of <code>~/.claude</code>, <code>~/.codex</code>, and <code>~/.gemini</code> logs, or use <code>prompt4me bundle</code>.</span>
+            </section>
+
             <div class="studio-feedback" id="webSyncResultBox" hidden></div>
           </div>
           <div class="studio-footer">
             <span class="footer-hint">Secured with per-daemon local sync token</span>
-            <button type="button" class="btn-secondary" id="applyWebSyncBtn">Import Web Sync</button>
+            <button type="button" class="btn-secondary" id="applyWebSyncBtn">Import Manual Payload</button>
           </div>
         </div>
 

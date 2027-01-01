@@ -1660,6 +1660,86 @@ button, input, textarea, select {
   margin-bottom: 8px;
 }
 
+#panelWebsync .studio-scroll {
+  gap: 0;
+  padding: 14px 24px;
+}
+
+.sync-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 12px;
+}
+
+.sync-group + .sync-group {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.sync-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sync-group-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sync-group-note {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.export-link-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 13px;
+}
+
+.export-link {
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--text);
+  text-decoration: none;
+  border-bottom: 1px solid var(--border-strong);
+  padding-bottom: 1px;
+  white-space: nowrap;
+}
+
+.export-link:hover {
+  color: var(--emerald);
+  border-bottom-color: var(--emerald);
+}
+
+.ssh-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.text-input-compact {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  outline: none;
+}
+
+.text-input-compact:focus {
+  border-color: var(--text-muted);
+}
+
 .step-block {
   display: flex;
   flex-direction: column;

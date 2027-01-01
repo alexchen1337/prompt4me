@@ -368,6 +368,12 @@ class LocalStore:
                     size INTEGER NOT NULL,
                     updated_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS synced_conversations (
+                    source TEXT NOT NULL,
+                    conv_id TEXT NOT NULL,
+                    synced_at REAL NOT NULL,
+                    PRIMARY KEY(source, conv_id)
+                );
                 CREATE INDEX IF NOT EXISTS idx_examples_profile ON examples(profile_id);
                 CREATE INDEX IF NOT EXISTS idx_feedback_profile_action ON feedback_events(profile_id, action);
                 """
@@ -730,6 +736,32 @@ class LocalStore:
         digest = hashlib.sha1(f"{profile_id}|{norm_a}|{norm_u}".encode("utf-8")).hexdigest()[:16]
         return f"{profile_id}-h-{digest}"
 
+    def get_synced_conversation_ids(self, source: str) -> list[str]:
+        clean_src = (source or "").strip().lower()
+        if not clean_src:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT conv_id FROM synced_conversations WHERE source = ? ORDER BY synced_at DESC",
+                (clean_src,),
+            ).fetchall()
+            return [str(r["conv_id"]) for r in rows]
+
+    def record_synced_conversations(self, source: str, conv_ids: list[str]) -> None:
+        clean_src = (source or "").strip().lower()
+        ids = [str(cid).strip() for cid in conv_ids if cid and str(cid).strip()]
+        if not clean_src or not ids:
+            return
+        now = time.time()
+        with self._connect(write=True) as conn:
+            conn.executemany(
+                """
+                INSERT INTO synced_conversations(source, conv_id, synced_at) VALUES (?, ?, ?)
+                ON CONFLICT(source, conv_id) DO UPDATE SET synced_at = excluded.synced_at
+                """,
+                [(clean_src, cid, now) for cid in ids],
+            )
+
     def import_extracted_pairs(
         self,
         pairs: list[ExtractedPair],
@@ -741,7 +773,7 @@ class LocalStore:
         profile_id: str | None = None,
         create_new_profile: bool = False,
         new_profile_name: str | None = None,
-        max_pairs: int = 600,
+        max_pairs: int = 50_000,
     ) -> dict:
         now = time.time()
         cap = max(1, int(max_pairs))
@@ -909,7 +941,7 @@ class LocalStore:
         profile_id: str | None = None,
         create_new_profile: bool = False,
         new_profile_name: str | None = None,
-        max_pairs: int = 600,
+        max_pairs: int = 50_000,
     ) -> dict:
         parsed = import_history_content(filename, content)
         return self.import_extracted_pairs(
@@ -931,10 +963,23 @@ class LocalStore:
         profile_id: str | None = None,
         create_new_profile: bool = False,
         new_profile_name: str | None = None,
-        max_pairs: int = 600,
+        max_pairs: int = 50_000,
     ) -> dict:
-        parsed = parse_web_sync_payload(raw_payload)
-        return self.import_extracted_pairs(
+        payload_dict: dict | None = raw_payload if isinstance(raw_payload, dict) else None
+        if payload_dict is None:
+            try:
+                text = raw_payload.decode("utf-8", errors="ignore") if isinstance(raw_payload, bytes) else str(raw_payload)
+                stripped = text.strip()
+                if stripped.startswith("PROMPT4ME_WEB_SYNC_V1:"):
+                    stripped = stripped[len("PROMPT4ME_WEB_SYNC_V1:") :].strip()
+                cand = json.loads(stripped)
+                if isinstance(cand, dict):
+                    payload_dict = cand
+            except Exception:
+                payload_dict = None
+
+        parsed = parse_web_sync_payload(payload_dict if payload_dict is not None else raw_payload)
+        res = self.import_extracted_pairs(
             parsed.pairs,
             format_detected=parsed.format_detected,
             conversations_scanned=parsed.conversations_scanned,
@@ -945,6 +990,72 @@ class LocalStore:
             new_profile_name=new_profile_name,
             max_pairs=max_pairs,
         )
+        if payload_dict:
+            src = str(payload_dict.get("source") or "generic_web").lower()
+            conv_ids = [
+                str(c.get("id") or c.get("uuid") or "").strip()
+                for c in (payload_dict.get("conversations") or [])
+                if isinstance(c, dict) and (c.get("id") or c.get("uuid"))
+            ]
+            # Avoid recording ephemeral DOM placeholder IDs so future API/DOM syncs aren't skipped.
+            stable_ids = [
+                cid
+                for cid in conv_ids
+                if cid and not cid.startswith(("dom-", "claude-dom", "deepseek-dom", "perplexity-dom", "grok-dom", "gemini-active"))
+            ]
+            if stable_ids:
+                self.record_synced_conversations(src, stable_ids)
+        return res
+
+    def export_bundle(self, profile_id: str | None = None) -> dict:
+        profile = self.get_profile(profile_id)
+        examples = self.get_examples(profile.id)
+        return {
+            "schema": "prompt4me-bundle-v1",
+            "exported_at": time.time(),
+            "profile": profile.model_dump(),
+            "conversations_scanned": len(examples),
+            "examples": [
+                {
+                    "assistant_context": ex.assistant_context,
+                    "user_followup": ex.user_followup,
+                    "surface": ex.surface,
+                    "turn_number": ex.turn_number,
+                    "turn_stage": ex.turn_stage,
+                    "prior_user_prompt": ex.prior_user_prompt,
+                    "tags": ex.tags,
+                    "weight": ex.weight,
+                }
+                for ex in examples
+            ],
+        }
+
+    def import_bundle(
+        self,
+        data: dict,
+        *,
+        profile_id: str | None = None,
+        create_new_profile: bool = False,
+        new_profile_name: str | None = None,
+        max_pairs: int = 50_000,
+    ) -> dict:
+        from .importers import parse_prompt4me_bundle
+
+        parsed = parse_prompt4me_bundle(data)
+        bundle_name = None
+        if isinstance(data.get("profile"), dict):
+            bundle_name = data["profile"].get("name")
+        return self.import_extracted_pairs(
+            parsed.pairs,
+            format_detected=parsed.format_detected,
+            conversations_scanned=parsed.conversations_scanned,
+            opening_prompts_skipped=parsed.opening_prompts_skipped,
+            source_tag="bundle",
+            profile_id=profile_id,
+            create_new_profile=create_new_profile,
+            new_profile_name=new_profile_name or bundle_name,
+            max_pairs=max_pairs,
+        )
 
     def harvest_machine(
         self,
@@ -952,15 +1063,17 @@ class LocalStore:
         *,
         home_dir: Path | None = None,
         include_downloads: bool = True,
+        extra_dirs: list[Path] | None = None,
         profile_id: str | None = None,
         create_new_profile: bool = False,
         new_profile_name: str | None = None,
-        max_pairs: int = 600,
+        max_pairs: int = 50_000,
     ) -> dict:
         bundle = harvest_local_history(
             sources,
             home_dir=home_dir,
             include_downloads=include_downloads,
+            extra_dirs=extra_dirs,
         )
         res = self.import_extracted_pairs(
             bundle.pairs,

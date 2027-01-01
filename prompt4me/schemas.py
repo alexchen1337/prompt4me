@@ -189,10 +189,23 @@ class HistoryImportRequest(BaseModel):
 class HarvestScanRequest(BaseModel):
     sources: list[str] | None = None
     include_downloads: bool = True
+    extra_dirs: list[str] | None = None
     profile_id: str | None = None
     create_new_profile: bool = False
     new_profile_name: str | None = None
-    max_pairs: int = 600
+    max_pairs: int = 50_000
+
+
+class SshHarvestRequest(BaseModel):
+    hosts: list[str] = Field(default_factory=list)
+    profile_id: str | None = None
+    create_new_profile: bool = False
+    new_profile_name: str | None = None
+    max_pairs: int = 50_000
+
+
+class ClaudeRetentionProtectRequest(BaseModel):
+    days: int = 99999
 
 
 class WebSyncIngestRequest(BaseModel):

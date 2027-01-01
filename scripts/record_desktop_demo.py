@@ -108,7 +108,7 @@ def _make_html_pages(tmp: Path) -> tuple[Path, Path]:
   .u { align-self:flex-end; background:#ecece7; padding:9px 14px; border-radius:14px 14px 4px 14px; max-width:75%; font-size:13.5px; }
   .a { font-size:13.5px; line-height:1.55; max-width:85%; }
   .role { font-size:10.5px; font-weight:600; color:#71717a; margin-bottom:4px; }
-  .dock { padding:12px 48px 168px; background:#fafafa; }
+  .dock { padding:12px 48px 22px; background:#fafafa; }
   textarea { width:100%; box-sizing:border-box; border:1px solid #d4d4cd; border-radius:12px; padding:12px 14px; font-size:14px; font-family:inherit; resize:none; background:#fff; box-shadow:0 2px 8px rgba(0,0,0,0.04); }
 </style></head><body>
 <header><div><span class="badge">Antigravity Desktop</span> &nbsp;<strong>Daemon Resilience Thread</strong></div><span class="sub">transcript.jsonl · live tail</span></header>
@@ -116,7 +116,7 @@ def _make_html_pages(tmp: Path) -> tuple[Path, Path]:
   <div class="u">Make the local prediction daemon resilient if llama-server restarts.</div>
   <div class="a"><div class="role">Gemini Neon · Antigravity</div>I added retry backoff, a circuit breaker wrapper class, and a YAML config loader for the local daemon. All settings can live in config.yaml. Ready for the next step.</div>
 </main>
-<div class="dock"><textarea id="box" rows="2" placeholder="Reply to agent (floating Electron pill injects here — never auto-sends)…"></textarea></div>
+<div class="dock"><textarea id="box" rows="2" placeholder="Reply to agent (bar pops right above prompt · Tab or click to autofill)…"></textarea></div>
 <script>document.getElementById('box').focus();</script>
 </body></html>""",
         encoding="utf-8",
@@ -134,7 +134,7 @@ def _make_html_pages(tmp: Path) -> tuple[Path, Path]:
   .u { align-self:flex-end; background:#f4f4f4; padding:10px 16px; border-radius:18px; font-size:14px; }
   .a { font-size:14px; line-height:1.62; color:#27272a; background:#fafafa; border:1px solid #ecece7; padding:14px 18px; border-radius:12px; }
   .role { font-size:11px; font-weight:600; color:#71717a; margin-bottom:5px; }
-  .dock { padding:12px 84px 168px; }
+  .dock { padding:12px 84px 22px; }
   textarea { width:100%; box-sizing:border-box; border:1px solid #d4d4d8; border-radius:18px; padding:13px 16px; font-size:14px; font-family:inherit; resize:none; background:#fff; }
 </style></head><body>
 <header><strong>ChatGPT</strong><span class="tag">Zero Browser Extension · Plain Chrome Window</span></header>
@@ -142,7 +142,7 @@ def _make_html_pages(tmp: Path) -> tuple[Path, Path]:
   <div class="u">Which tiny local LLM should I ship for mobile follow-up prediction?</div>
   <div class="a"><div class="role">ChatGPT</div>Qwen3.5 0.8B (507 MB) gives the sharpest persona fidelity at ~41 tok/s on CPU, while SmolLM2 360M (258 MB) fits in ~420 MB RAM for older phones. Want me to draft a 4-page architecture RFC comparing both models before we run a local benchmark?</div>
 </main>
-<div class="dock"><textarea id="gptbox" rows="2" placeholder="Message ChatGPT (OS clipboard + Electron pill injects here)…"></textarea></div>
+<div class="dock"><textarea id="gptbox" rows="2" placeholder="Message ChatGPT (1-click or Tab autofills draft — never auto-sends)…"></textarea></div>
 <script>document.getElementById('gptbox').focus();</script>
 </body></html>""",
         encoding="utf-8",
@@ -160,8 +160,8 @@ def _spawn_chrome_app(html_path: Path, profile_dir: Path) -> subprocess.Popen:
             "--disable-gpu",
             "--no-sandbox",
             "--test-type",
-            "--window-position=80,22",
-            "--window-size=1120,580",
+            "--window-position=80,56",
+            "--window-size=1120,660",
             f"--app=file://{html_path}",
         ],
         env=_env(),
@@ -278,7 +278,6 @@ uvicorn.run(app, host="127.0.0.1", port={PORT}, log_level="warning")
             )
             procs.append(("electron", electron, signal.SIGTERM))
             time.sleep(3.0)
-            _raise_pill()
 
             # 4. Start full-desktop ffmpeg x11grab screencast
             print("[desk-demo] Starting ffmpeg x11grab recording…", flush=True)
@@ -295,14 +294,15 @@ uvicorn.run(app, host="127.0.0.1", port={PORT}, log_level="warning")
             procs.append(("ffmpeg", ff, signal.SIGINT))
             time.sleep(1.0)
 
-            # === SCENE 1: Antigravity Desktop (Chrome --app + live transcript.jsonl watcher) ===
+            # === SCENE 1: Antigravity Desktop (invisible idle -> bar pops above prompt -> real Tab autofill -> dissolve) ===
             print("[desk-demo] Scene 1: Antigravity Desktop + transcript.jsonl watcher", flush=True)
             c1 = _spawn_chrome_app(ag_html, tmp_path / "chrome_ag")
             procs.append(("chrome_ag", c1, signal.SIGTERM))
             wid_ag = _wait_for_window("Antigravity")
             _focus_window(wid_ag)
-            _raise_pill()
-            time.sleep(0.8)
+            subprocess.run(["xdotool", "mousemove", "20", "20"], env=_env(), capture_output=True)
+            # 1.0s calm view with NO idle dock before the prediction is ready!
+            time.sleep(1.0)
 
             prev_ts = httpx.get(f"{BASE_URL}/api/v1/desktop/status", timeout=2.0).json()["last_prediction_at"]
             with transcript_path.open("a", encoding="utf-8") as fh:
@@ -310,51 +310,53 @@ uvicorn.run(app, host="127.0.0.1", port={PORT}, log_level="warning")
                 fh.write(json.dumps({"role": "assistant", "content": "I added retry backoff, a circuit breaker wrapper class, and a YAML config loader for the local daemon. All settings can live in config.yaml. Ready for the next step."}) + "\n")
             st1 = _wait_for_new_prediction(prev_ts)
             print("  [AG T2]", st1["last_prediction"]["primary"], flush=True)
+            time.sleep(1.4)
             _raise_pill()
-            time.sleep(1.5)
+            subprocess.run(["xdotool", "mousemove", "20", "20"], env=_env(), capture_output=True)
+            time.sleep(0.35)
             _screenshot("desktop_01_antigravity.png")
-            # Hover pill to reveal speed telemetry & controls, then preview Alternate 1 + keycap morph
-            subprocess.run(["xdotool", "mousemove", "640", "695"], env=_env(), capture_output=True)
-            time.sleep(0.8)
-            subprocess.run(["xdotool", "mousemove", "500", "736"], env=_env(), capture_output=True)
-            time.sleep(0.8)
-            subprocess.run(["xdotool", "mousemove", "400", "405", "click", "1"], env=_env(), capture_output=True)
-            time.sleep(0.2)
-            httpx.post(
-                f"{BASE_URL}/api/v1/desktop/accept",
-                json={"choice": "primary", "prediction_id": st1["last_prediction"].get("prediction_id", "")},
-                timeout=10.0,
-            )
-            time.sleep(0.25)
+            # Real OS Tab key triggers Electron globalShortcut.register("Tab") -> autofills Antigravity textarea!
+            _focus_window(wid_ag)
+            subprocess.run(["xdotool", "mousemove", "400", "645", "click", "1"], env=_env(), capture_output=True)
+            time.sleep(0.15)
+            subprocess.run(["xdotool", "key", "Tab"], env=_env(), capture_output=True)
+            time.sleep(0.35)
             _raise_pill()
-            time.sleep(1.8)
+            # Hold 2.3s so video captures "✓ Filled · edit freely [Undo]" micro-capsule AND dissolve back to calm!
+            time.sleep(2.3)
             _kill_proc(c1)
 
-            # === SCENE 2: Real Google Chrome ChatGPT (ZERO extension, ZERO prompt4me JS) ===
+            # === SCENE 2: Real Google Chrome ChatGPT (ZERO extension -> 1-click autofill) ===
             print("[desk-demo] Scene 2: Real Chrome ChatGPT (ZERO browser extension)", flush=True)
             c2 = _spawn_chrome_app(gpt_html, tmp_path / "chrome_gpt")
             procs.append(("chrome_gpt", c2, signal.SIGTERM))
             wid_gpt = _wait_for_window("ChatGPT")
             _focus_window(wid_gpt)
-            _raise_pill()
+            subprocess.run(["xdotool", "mousemove", "20", "20"], env=_env(), capture_output=True)
             time.sleep(0.8)
 
             prev_ts = httpx.get(f"{BASE_URL}/api/v1/desktop/status", timeout=2.0).json()["last_prediction_at"]
             _set_clipboard("Qwen3.5 0.8B (507 MB) gives the sharpest persona fidelity at ~41 tok/s on CPU, while SmolLM2 360M (258 MB) fits in ~420 MB RAM for older phones. Want me to draft a 4-page architecture RFC comparing both models before we run a local benchmark?")
             st2 = _wait_for_new_prediction(prev_ts)
             print("  [Chrome ChatGPT]", st2["last_prediction"]["primary"], flush=True)
+            time.sleep(1.4)
             _raise_pill()
-            time.sleep(1.8)
-            subprocess.run(["xdotool", "mousemove", "400", "405", "click", "1"], env=_env(), capture_output=True)
-            time.sleep(0.2)
-            httpx.post(f"{BASE_URL}/api/v1/desktop/accept", json={"choice": "primary"}, timeout=10.0)
+            time.sleep(0.25)
+            # Perform real 1-click autofill directly on Row 1 primary text above ChatGPT's textarea!
+            anchor2 = st2.get("anchor") or {"x": 300, "y": 580, "width": 680}
+            cx2 = int(anchor2["x"] + anchor2["width"] // 2 - 90)
+            cy2 = int(anchor2["y"] - 64)
+            subprocess.run(["xdotool", "mousemove", str(cx2), str(cy2)], env=_env(), capture_output=True)
+            time.sleep(0.35)
+            subprocess.run(["xdotool", "click", "1"], env=_env(), capture_output=True)
             time.sleep(0.55)
             _raise_pill()
             _screenshot("desktop_02_chrome_no_ext.png")
-            time.sleep(1.5)
+            subprocess.run(["xdotool", "mousemove", "20", "20"], env=_env(), capture_output=True)
+            time.sleep(2.0)
             _kill_proc(c2)
 
-            # === SCENE 3: Real xterm Terminal (tmux + bash + dark obsidian floating pill) ===
+            # === SCENE 3: Real xterm Terminal (tmux + bash + dark smoked obsidian strip, Ctrl⇧Space) ===
             print("[desk-demo] Scene 3: Real xterm Terminal + tmux watcher + live typing", flush=True)
             tmux_sess = "p4m_demo_term"
             subprocess.run(["tmux", "kill-session", "-t", tmux_sess], capture_output=True)
@@ -366,7 +368,7 @@ uvicorn.run(app, host="127.0.0.1", port={PORT}, log_level="warning")
                     "-fs", "12",
                     "-bg", "#141517",
                     "-fg", "#e4e4e7",
-                    "-geometry", "100x23+140+30",
+                    "-geometry", "100x26+140+56",
                     "-e", f"bash -lc 'tmux new-session -A -s {tmux_sess}'",
                 ],
                 env=_env(),
@@ -376,8 +378,8 @@ uvicorn.run(app, host="127.0.0.1", port={PORT}, log_level="warning")
             procs.append(("xterm", xt, signal.SIGTERM))
             wid_xt = _wait_for_window("antigravity@devbox")
             _focus_window(wid_xt)
-            _raise_pill()
-            time.sleep(1.1)
+            subprocess.run(["xdotool", "mousemove", "20", "20"], env=_env(), capture_output=True)
+            time.sleep(1.0)
 
             prev_ts = httpx.get(f"{BASE_URL}/api/v1/desktop/status", timeout=2.0).json()["last_prediction_at"]
             subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "20", f"source {REPO_ROOT}/scripts/shell/prompt4me.bash && clear && pytest -v tests/test_context.py"], env=_env())
@@ -397,8 +399,10 @@ uvicorn.run(app, host="127.0.0.1", port={PORT}, log_level="warning")
                 httpx.post(f"{BASE_URL}/api/v1/desktop/capture", timeout=20.0)
                 st3 = httpx.get(f"{BASE_URL}/api/v1/desktop/status", timeout=2.0).json()
             print("  [Terminal xterm predicted]", st3["last_prediction"]["primary"], flush=True)
+            time.sleep(1.2)
             _raise_pill()
-            time.sleep(1.5)
+            subprocess.run(["xdotool", "mousemove", "20", "20"], env=_env(), capture_output=True)
+            time.sleep(0.35)
             _screenshot("desktop_03_xterm_terminal.png")
             acc3 = httpx.post(f"{BASE_URL}/api/v1/desktop/accept", json={"choice": "primary"}, timeout=10.0).json()
             print("  [Terminal xterm injected ]", acc3.get("text", ""), flush=True)
@@ -414,7 +418,7 @@ uvicorn.run(app, host="127.0.0.1", port={PORT}, log_level="warning")
 import tkinter as tk
 root = tk.Tk()
 root.title("Slack — #engineering")
-root.geometry("980x490+150+40")
+root.geometry("980x560+150+90")
 root.configure(bg="#ffffff")
 
 hdr = tk.Frame(root, bg="#f8f8f6", height=48)
@@ -425,10 +429,12 @@ body = tk.Frame(root, bg="#ffffff")
 body.pack(fill="both", expand=True, padx=28, pady=18)
 tk.Label(body, text="Alex  17:38", bg="#ffffff", fg="#71717a", font=("Inter", 10, "bold"), anchor="w").pack(fill="x")
 msg = "I merged the new local daemon retry loop with a 3s timeout, SQLite WAL journaling, and a background watcher thread. Let me know if anything looks risky before we cut a release."
-tk.Label(body, text=msg, bg="#f4f4f1", fg="#18181b", font=("Inter", 12), wraplength=880, justify="left", anchor="w", padx=16, pady=14).pack(fill="x", pady=(4, 24))
+tk.Label(body, text=msg, bg="#f4f4f1", fg="#18181b", font=("Inter", 12), wraplength=880, justify="left", anchor="w", padx=16, pady=14).pack(fill="x", pady=(4, 16))
 
-tk.Label(body, text="Reply to #engineering (injected by Electron pill — never auto-sends):", bg="#ffffff", fg="#52525b", font=("Inter", 10), anchor="w").pack(fill="x", pady=(0, 6))
-txt = tk.Text(body, height=4, font=("Inter", 12), bd=1, relief="solid", padx=10, pady=8)
+dock = tk.Frame(body, bg="#ffffff")
+dock.pack(side="bottom", fill="x", pady=(0, 14))
+tk.Label(dock, text="Reply to #engineering (bar pops above reply box · Tab or click to autofill):", bg="#ffffff", fg="#52525b", font=("Inter", 10), anchor="w").pack(fill="x", pady=(0, 6))
+txt = tk.Text(dock, height=2, font=("Inter", 12), bd=1, relief="solid", padx=10, pady=8)
 txt.pack(fill="x")
 txt.focus_force()
 root.mainloop()
@@ -437,7 +443,7 @@ root.mainloop()
             procs.append(("tk_slack", tk_proc, signal.SIGTERM))
             wid_tk = _wait_for_window("Slack")
             _focus_window(wid_tk)
-            _raise_pill()
+            subprocess.run(["xdotool", "mousemove", "20", "20"], env=_env(), capture_output=True)
             time.sleep(0.9)
 
             httpx.post(f"{BASE_URL}/api/v1/profile/select", json={"profile_id": "maya-reviewer"}, timeout=5.0)
@@ -455,13 +461,19 @@ root.mainloop()
             if st4 is None:
                 st4 = _wait_for_new_prediction(prev_ts)
             print("  [Slack Native / Maya]", st4["last_prediction"]["primary"], flush=True)
+            time.sleep(1.6)
             _raise_pill()
-            time.sleep(2.0)
-            httpx.post(f"{BASE_URL}/api/v1/desktop/accept", json={"choice": "primary"}, timeout=10.0)
+            subprocess.run(["xdotool", "mousemove", "20", "20"], env=_env(), capture_output=True)
+            time.sleep(0.35)
+            _screenshot("desktop_04_native_slack_gui.png")
+            # Real Tab autofill into native Tkinter reply box!
+            _focus_window(wid_tk)
+            subprocess.run(["xdotool", "mousemove", "400", "575", "click", "1"], env=_env(), capture_output=True)
+            time.sleep(0.15)
+            subprocess.run(["xdotool", "key", "Tab"], env=_env(), capture_output=True)
             time.sleep(0.55)
             _raise_pill()
-            _screenshot("desktop_04_native_slack_gui.png")
-            time.sleep(1.5)
+            time.sleep(1.8)
             _kill_proc(tk_proc)
 
             # Stop ffmpeg cleanly with SIGINT to finalize MP4 moov atom

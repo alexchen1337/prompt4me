@@ -45,7 +45,7 @@ SAMPLE_ANTIGRAVITY_TRANSCRIPT = """{"role": "user", "content": "Scaffold a fast 
 {"role": "assistant", "content": "Currently it fails fast on connection refused; I can add a lazy retry loop."}
 {"role": "user", "content": "yeah add a 3s retry cap and ship it"}"""
 
-_MAX_ZIP_MEMBER_BYTES = 250 * 1024 * 1024
+_MAX_ZIP_MEMBER_BYTES = 512 * 1024 * 1024
 
 _USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL | re.IGNORECASE)
 _CODEX_REQ_RE = re.compile(r"##\s*My request for Codex:\s*(.+)$", re.DOTALL | re.IGNORECASE)
@@ -1018,6 +1018,141 @@ def _parse_plain_text(raw_text: str) -> ParsedHistory:
     )
 
 
+def parse_claude_code_history_jsonl(raw_text: str) -> ParsedHistory:
+    """Parse all-time `~/.claude/history.jsonl` (never auto-swept by Claude Code retention)."""
+    # Group user entries by sessionId, or by project + 25-minute inactivity gap when sessionId is missing.
+    session_groups: dict[str, list[tuple[float, int, str, str]]] = {}
+    project_groups: dict[str, list[tuple[float, int, str, str]]] = {}
+    idx = 0
+    for line in raw_text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        raw_display = obj.get("display")
+        if not isinstance(raw_display, str):
+            continue
+        text = _strip_agent_noise(raw_display)
+        if _is_noise_user_turn(text):
+            continue
+        cleaned = _clean_text(text, limit=480)
+        if not cleaned or _SLASH_CMD_RE.match(cleaned):
+            continue
+        raw_ts = obj.get("timestamp")
+        ts = 0.0
+        if isinstance(raw_ts, (int, float)):
+            ts = float(raw_ts) / 1000.0 if float(raw_ts) > 1e12 else float(raw_ts)
+        elif isinstance(raw_ts, str):
+            parsed_ts = _parse_iso_ts(raw_ts)
+            ts = parsed_ts if parsed_ts is not None else 0.0
+        project = str(obj.get("project") or "").strip()
+        project_name = Path(project).name if project else "workspace"
+        sid = str(obj.get("sessionId") or obj.get("session_id") or "").strip()
+        rec = (ts, idx, project_name, cleaned)
+        idx += 1
+        if sid:
+            session_groups.setdefault(sid, []).append(rec)
+        else:
+            project_groups.setdefault(project or "workspace", []).append(rec)
+
+    sessions: list[list[tuple[str, str]]] = []
+    for items in session_groups.values():
+        items.sort(key=lambda r: (r[0], r[1]))
+        sessions.append([(r[2], r[3]) for r in items])
+
+    for items in project_groups.values():
+        items.sort(key=lambda r: (r[0], r[1]))
+        cur: list[tuple[str, str]] = []
+        prev_ts: float | None = None
+        for ts, _i, proj_name, txt in items:
+            if cur and prev_ts is not None and ts > 0 and prev_ts > 0 and (ts - prev_ts) > 1500:
+                sessions.append(cur)
+                cur = []
+            cur.append((proj_name, txt))
+            if ts > 0:
+                prev_ts = ts
+        if cur:
+            sessions.append(cur)
+
+    all_pairs: list[ExtractedPair] = []
+    skipped = 0
+    convs = 0
+    for sess in sessions:
+        # Dedupe consecutive identical prompts
+        deduped: list[tuple[str, str]] = []
+        for proj_name, txt in sess:
+            if deduped and deduped[-1][1].lower() == txt.lower():
+                continue
+            deduped.append((proj_name, txt))
+        if not deduped:
+            continue
+        convs += 1
+        # Skip cold opening prompt #1, emit follow-ups #2+ with project + prior prompt context.
+        skipped += 1
+        for pos in range(1, len(deduped)):
+            proj_name, followup = deduped[pos]
+            prior_prompt = deduped[pos - 1][1]
+            turn_num = pos + 1
+            all_pairs.append(
+                ExtractedPair(
+                    assistant_context=f"Claude Code session in {proj_name} after: {prior_prompt[:280]}",
+                    user_followup=followup,
+                    surface="claude",
+                    turn_number=turn_num,
+                    turn_stage=classify_turn_stage(turn_num),
+                    prior_user_prompt=prior_prompt[:220],
+                )
+            )
+
+    return ParsedHistory(
+        format_detected="claude_code_history_jsonl",
+        conversations_scanned=convs,
+        opening_prompts_skipped=skipped,
+        pairs=all_pairs,
+    )
+
+
+def parse_prompt4me_bundle(data: dict) -> ParsedHistory:
+    """Parse a portable `prompt4me-bundle-v1` (`.p4m.json`) export."""
+    if not isinstance(data, dict) or data.get("schema") != "prompt4me-bundle-v1":
+        raise ValueError("Invalid prompt4me bundle payload.")
+    raw_examples = data.get("examples")
+    if not isinstance(raw_examples, list):
+        raise ValueError("Bundle is missing 'examples' list.")
+    pairs: list[ExtractedPair] = []
+    for item in raw_examples:
+        if not isinstance(item, dict):
+            continue
+        followup = _clean_text(str(item.get("user_followup") or ""), limit=480)
+        if not followup:
+            continue
+        asst = _clean_text(str(item.get("assistant_context") or ""), limit=480)
+        surf = str(item.get("surface") or "generic").lower()
+        tnum = max(2, int(item.get("turn_number") or 2))
+        prior = _clean_text(str(item.get("prior_user_prompt") or ""), limit=220)
+        pairs.append(
+            ExtractedPair(
+                assistant_context=asst,
+                user_followup=followup,
+                surface=surf if surf in ("antigravity", "chatgpt", "claude", "terminal", "mobile") else "generic",
+                turn_number=tnum,
+                turn_stage=classify_turn_stage(tnum),
+                prior_user_prompt=prior,
+            )
+        )
+    return ParsedHistory(
+        format_detected="prompt4me_bundle_v1",
+        conversations_scanned=max(1 if pairs else 0, int(data.get("conversations_scanned") or (1 if pairs else 0))),
+        opening_prompts_skipped=0,
+        pairs=pairs,
+    )
+
+
 def _detect_and_parse_jsonl(stripped: str) -> ParsedHistory:
     sample_objs: list[dict] = []
     for line in stripped.splitlines():
@@ -1032,6 +1167,9 @@ def _detect_and_parse_jsonl(stripped: str) -> ParsedHistory:
             sample_objs.append(obj)
             if len(sample_objs) >= 10:
                 break
+
+    if any(isinstance(o.get("display"), str) and ("timestamp" in o or "project" in o or "sessionId" in o) for o in sample_objs):
+        return parse_claude_code_history_jsonl(stripped)
 
     if any(str(o.get("type") or "").lower() in ("response_item", "event_msg") for o in sample_objs):
         return parse_codex_jsonl(stripped)
@@ -1082,6 +1220,8 @@ def import_history_content(filename: str, raw_content: str | bytes) -> ParsedHis
             data = json.loads(stripped)
             if isinstance(data, dict) and data.get("schema") == "prompt4me-web-sync-v1":
                 return parse_web_sync_payload(data)
+            if isinstance(data, dict) and data.get("schema") == "prompt4me-bundle-v1":
+                return parse_prompt4me_bundle(data)
 
             if isinstance(data, dict) and isinstance(data.get("messages"), list):
                 msgs = data["messages"]

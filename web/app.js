@@ -36,7 +36,7 @@
 
   const STUDIO_TITLES = {
     harvest: "Local Agents",
-    websync: "Web Chat Sync",
+    websync: "All-Time Sync",
     dna: "Style Extractor",
     import: "Import File",
     memory: "Learned Memory",
@@ -242,6 +242,10 @@
     webSyncPasteInput: document.getElementById("webSyncPasteInput"),
     applyWebSyncBtn: document.getElementById("applyWebSyncBtn"),
     webSyncResultBox: document.getElementById("webSyncResultBox"),
+    claudeRetentionText: document.getElementById("claudeRetentionText"),
+    protectClaudeBtn: document.getElementById("protectClaudeBtn"),
+    sshHostsInput: document.getElementById("sshHostsInput"),
+    runSshHarvestBtn: document.getElementById("runSshHarvestBtn"),
   };
 
   function currentThread() {
@@ -775,6 +779,31 @@
     } catch {}
   }
 
+  async function loadClaudeRetention() {
+    if (!els.claudeRetentionText) return;
+    try {
+      const r = await fetch("/api/v1/harvest/claude-retention");
+      if (!r.ok) return;
+      const d = await r.json();
+      const histNote = d.history_jsonl_exists ? ` · ${d.history_jsonl_prompts} all-time prompts in history.jsonl` : "";
+      if (d.protected) {
+        els.claudeRetentionText.textContent = `Protected (${d.effective_cleanup_days} days retention)${histNote}`;
+        if (els.protectClaudeBtn) {
+          els.protectClaudeBtn.textContent = "Protected ✓";
+          els.protectClaudeBtn.disabled = true;
+        }
+      } else {
+        els.claudeRetentionText.textContent = `Claude Code auto-deletes session logs after ${d.effective_cleanup_days} days${histNote}`;
+        if (els.protectClaudeBtn) {
+          els.protectClaudeBtn.textContent = "Protect Future Logs";
+          els.protectClaudeBtn.disabled = false;
+        }
+      }
+    } catch {
+      els.claudeRetentionText.textContent = "Could not inspect ~/.claude/settings.json.";
+    }
+  }
+
   function showStudioTab(tabName) {
     els.studioModal.querySelectorAll(".studio-nav-btn").forEach((b) => {
       const active = b.dataset.tab === tabName;
@@ -788,7 +817,10 @@
     if (els.studioPaneTitle) els.studioPaneTitle.textContent = STUDIO_TITLES[tabName] || "Style Studio";
     if (tabName === "memory") loadMemoryTable();
     if (tabName === "harvest") loadHarvestSources();
-    if (tabName === "websync") loadWebExtractor();
+    if (tabName === "websync") {
+      loadWebExtractor();
+      loadClaudeRetention();
+    }
   }
 
   function openStudio(tabName = "harvest") {
@@ -954,13 +986,83 @@
     try {
       await navigator.clipboard.writeText(state.webExtractorSnippet);
       els.copyWebExtractorBtn.textContent = "Copied!";
-      setTimeout(() => (els.copyWebExtractorBtn.textContent = "Copy Web Extractor"), 1600);
+      setTimeout(() => (els.copyWebExtractorBtn.textContent = "Copy All-Time Extractor"), 1600);
     } catch {
       els.webSyncPasteInput.value = state.webExtractorSnippet;
       els.webSyncPasteInput.closest("details")?.setAttribute("open", "");
       els.webSyncPasteInput.select();
     }
   });
+
+  if (els.protectClaudeBtn) {
+    els.protectClaudeBtn.addEventListener("click", async () => {
+      els.protectClaudeBtn.disabled = true;
+      els.protectClaudeBtn.textContent = "Saving…";
+      const r = await fetch("/api/v1/harvest/protect-claude-retention", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ days: 99999 }),
+      });
+      if (r.ok) {
+        await loadClaudeRetention();
+        els.webSyncResultBox.hidden = false;
+        els.webSyncResultBox.className = "studio-feedback";
+        els.webSyncResultBox.textContent = "Saved cleanupPeriodDays: 99999 in ~/.claude/settings.json — future Claude Code logs are kept indefinitely.";
+      } else {
+        els.protectClaudeBtn.disabled = false;
+        els.protectClaudeBtn.textContent = "Protect Future Logs";
+        els.webSyncResultBox.hidden = false;
+        els.webSyncResultBox.className = "studio-feedback error";
+        els.webSyncResultBox.textContent = "Could not update ~/.claude/settings.json.";
+      }
+    });
+  }
+
+  if (els.runSshHarvestBtn) {
+    els.runSshHarvestBtn.addEventListener("click", async () => {
+      const hosts = (els.sshHostsInput?.value || "")
+        .split(",")
+        .map((h) => h.trim())
+        .filter(Boolean);
+      els.webSyncResultBox.hidden = false;
+      if (!hosts.length) {
+        els.webSyncResultBox.className = "studio-feedback error";
+        els.webSyncResultBox.textContent = "Enter one or more SSH hosts (e.g. macbook.local, user@devbox).";
+        return;
+      }
+      els.runSshHarvestBtn.disabled = true;
+      els.runSshHarvestBtn.textContent = "Pulling…";
+      els.webSyncResultBox.className = "studio-feedback";
+      els.webSyncResultBox.textContent = `Pulling history over read-only SSH from ${hosts.join(", ")}…`;
+      try {
+        const r = await fetch("/api/v1/harvest/ssh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ hosts }),
+        });
+        const data = await r.json();
+        if (!r.ok) {
+          els.webSyncResultBox.className = "studio-feedback error";
+          els.webSyncResultBox.textContent = data.detail || "SSH harvest failed.";
+          return;
+        }
+        const warn = data.errors && data.errors.length ? `\nWarnings: ${data.errors.slice(0, 2).join("; ")}` : "";
+        els.webSyncResultBox.textContent =
+          `Pulled ${data.total_files_scanned} file(s) → +${data.new_pairs_added} follow-ups (${data.duplicates_skipped} dupes skipped).` +
+          renderSamplePairsSuffix(data.sample_pairs) +
+          warn;
+        await loadProfiles();
+        await loadMemoryTable();
+        overlay.predict({ force: true });
+      } catch {
+        els.webSyncResultBox.className = "studio-feedback error";
+        els.webSyncResultBox.textContent = "SSH harvest request failed.";
+      } finally {
+        els.runSshHarvestBtn.disabled = false;
+        els.runSshHarvestBtn.textContent = "Pull via SSH";
+      }
+    });
+  }
 
   els.applyWebSyncBtn.addEventListener("click", async () => {
     els.webSyncResultBox.hidden = false;

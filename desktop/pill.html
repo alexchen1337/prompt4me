@@ -9,87 +9,61 @@
   <body>
     <div class="stage" id="stage" data-edge="bottom">
       <div
-        class="instrument"
+        class="strip"
         id="pill"
         data-state="idle"
         data-theme="light"
         data-surface="generic"
         role="region"
         aria-live="polite"
-        aria-label="prompt4me floating prediction instrument"
+        aria-label="prompt4me inline prompt prediction"
       >
+        <!-- Subtle hover-only top grab line to nudge vertically/horizontally if desired -->
+        <div class="grab-handle" id="dragBar" title="Drag to nudge · Double-click to snap"></div>
         <div class="specular-sweep" aria-hidden="true"></div>
 
-        <!-- Single always-mounted calm header / idle capsule -->
-        <div class="bar" id="dragBar" title="Drag to move · Double-click to snap top/bottom">
-          <div class="bar-left">
-            <span class="dot" id="statusDot"></span>
-            <span class="surface-icon" id="surfaceIcon" aria-hidden="true"></span>
-            <span class="surface-label" id="surfaceLabel">Desktop</span>
-            <span class="sep" aria-hidden="true">·</span>
-            <button type="button" class="voice-link" id="voiceBtn" title="Cycle voice profile">@alex</button>
-            <button type="button" class="onboard-chip" id="onboardBtn" hidden></button>
-            <button type="button" class="refined-chip" id="refinedBtn" hidden title="Apply refined local LLM draft">✦ refined</button>
-          </div>
+        <!-- Row 1: Primary 1-click / Tab autofill action -->
+        <div class="row-primary" id="rowPrimary">
+          <button type="button" class="primary-hit" id="primaryBtn" title="Click or press Tab to autofill (never auto-sends)">
+            <span class="dot" id="statusDot" aria-hidden="true"></span>
+            <span class="hero-text" id="primaryText"></span>
+          </button>
 
-          <div class="bar-right">
-            <span class="meta-hint" id="metaHint"></span>
-            <div class="idle-actions">
-              <button type="button" class="mini-cta" id="predictBtn" title="Predict now">Predict</button>
-              <button type="button" class="icon-btn" id="idleStudioBtn" title="Open Style DNA Studio" aria-label="Open Studio">
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M9.5 2.5l4 4L5.5 14.5H1.5v-4l8-8Z"/>
-                </svg>
-              </button>
-            </div>
-            <div class="active-actions">
+          <input type="text" class="inline-edit" id="inlineEdit" hidden autocomplete="off" spellcheck="false" />
+
+          <div class="right-cluster">
+            <button type="button" class="refined-chip" id="refinedBtn" hidden title="Apply refined local LLM draft">✦ refined</button>
+
+            <div class="hover-tools" aria-label="Quick controls">
+              <button type="button" class="voice-chip" id="voiceBtn" title="Cycle voice persona">@alex</button>
+              <span class="meta-hint" id="metaHint"></span>
               <button type="button" class="icon-btn" id="refreshBtn" title="Regenerate" aria-label="Regenerate">
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M13 8a5 5 0 1 1-1.46-3.54"/>
                   <path d="M13 2.5v3h-3"/>
                 </svg>
               </button>
-              <button type="button" class="icon-btn" id="editBtn" title="Quick-edit draft before pasting" aria-label="Edit draft">
+              <button type="button" class="icon-btn" id="editBtn" title="Edit before autofill" aria-label="Edit draft">
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M10.5 2.5l3 3L5 14H2v-3l8.5-8.5Z"/>
                 </svg>
               </button>
-              <button type="button" class="icon-btn" id="copyBtn" title="Copy suggestion" aria-label="Copy">
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/>
-                  <path d="M10.5 5.5V3.9a1.4 1.4 0 0 0-1.4-1.4H3.9a1.4 1.4 0 0 0-1.4 1.4v5.2a1.4 1.4 0 0 0 1.4 1.4h1.6"/>
-                </svg>
-              </button>
-              <button type="button" class="icon-btn" id="themeBtn" title="Toggle light / dark glass" aria-label="Toggle theme">
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M13.2 9.9A5.4 5.4 0 1 1 6.1 2.8a4.3 4.3 0 0 0 7.1 7.1Z"/>
-                </svg>
-              </button>
-              <button type="button" class="icon-btn" id="dismissBtn" title="Dismiss" aria-label="Dismiss">
+              <button type="button" class="icon-btn" id="dismissBtn" title="Dismiss (Esc)" aria-label="Dismiss">
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
                   <path d="M4 4l8 8M12 4l-8 8"/>
                 </svg>
               </button>
             </div>
+
+            <button type="button" class="shortcut-pill" id="shortcutPill" title="Autofill draft (never auto-sends)">Tab</button>
           </div>
         </div>
 
-        <!-- GPU-smooth CSS Grid drawer (0fr <-> 1fr, zero display:none snap) -->
-        <div class="drawer" id="drawer">
-          <div class="drawer-inner">
-            <div class="hero-wrap">
-              <button type="button" class="hero-action" id="primaryBtn" title="Pre-fill draft (never auto-sends)">
-                <span class="hero-text" id="primaryText"></span>
-                <span class="shortcut-pill" id="shortcutPill"></span>
-              </button>
-              <input type="text" class="inline-edit" id="inlineEdit" hidden autocomplete="off" spellcheck="false" />
-            </div>
-            <div class="alt-rail" id="altsContainer"></div>
-          </div>
-        </div>
+        <!-- Row 2: Whisper alternate strip (26px hairline, zero nested pill clutter) -->
+        <div class="row-alts" id="altsContainer"></div>
 
-        <!-- Toast rail outside drawer so visible in ALL states (idle / active / injected / error) -->
-        <div class="toast-rail" id="toastRail" hidden>
+        <!-- Micro-capsule toast for injected / error states -->
+        <div class="row-toast" id="toastRail" hidden>
           <span class="toast-text" id="toastText"></span>
           <button type="button" class="toast-action" id="toastAction" hidden>Undo</button>
         </div>

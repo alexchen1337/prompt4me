@@ -7,6 +7,7 @@ IDF weights, and inverted postings once per profile version so retrieval over
 
 from __future__ import annotations
 
+import heapq
 import math
 import re
 import time
@@ -147,8 +148,23 @@ class RetrieverIndex:
             self.followup_token_sets.append(set(_WORD_RE.findall((ex.user_followup or "").lower())))
 
         self.avgdl = total_len / max(1, self.n_docs)
+        avgdl = max(1.0, self.avgdl)
+        k1, b = 1.4, 0.75
         for tok, freq in df.items():
-            self.idf[tok] = math.log((self.n_docs - freq + 0.5) / (freq + 0.5) + 1.0)
+            idf = math.log((self.n_docs - freq + 0.5) / (freq + 0.5) + 1.0)
+            self.idf[tok] = idf
+            raw_list = self.postings[tok]
+            scored_list: list[tuple[int, float]] = []
+            for doc_idx, tf in raw_list:
+                denom = tf + k1 * (1.0 - b + b * (self.doc_lens[doc_idx] / avgdl))
+                contrib = idf * (tf * (k1 + 1.0)) / max(1e-6, denom)
+                scored_list.append((doc_idx, contrib))
+            if len(scored_list) > 512:
+                scored_list.sort(
+                    key=lambda item: (item[1], float(self.examples[item[0]].created_at or 0.0)),
+                    reverse=True,
+                )
+            self.postings[tok] = scored_list  # type: ignore[assignment]
 
         # Precompute lowercased follow-up lookup for ultra-fast prefix matching.
         self.followups_lower: list[tuple[str, FollowUpExample]] = [
@@ -190,20 +206,21 @@ class RetrieverIndex:
         traj_tf = Counter(tokenize_for_retrieval(trajectory_query)) if trajectory_query else Counter()
         traj_norm = math.sqrt(sum(v * v for v in traj_tf.values())) if traj_tf else 0.0
 
-        k1, b = 1.4, 0.75
         bm25_scores: dict[int, float] = {}
-        candidate_indices: set[int] = set()
-        avgdl = max(1.0, self.avgdl)
+        q_terms = sorted(
+            (t for t in q_tf.keys() if t in self.postings),
+            key=lambda t: self.idf.get(t, 0.0),
+            reverse=True,
+        )
 
-        for tok in q_tf.keys():
-            plist = self.postings.get(tok)
-            if not plist:
+        for tok in q_terms:
+            plist = self.postings[tok]
+            if len(plist) > 512 and self.idf.get(tok, 0.0) < 0.5 and len(bm25_scores) >= 64:
                 continue
-            idf = self.idf[tok]
-            for doc_idx, tf in plist:
-                candidate_indices.add(doc_idx)
-                denom = tf + k1 * (1.0 - b + b * (self.doc_lens[doc_idx] / avgdl))
-                bm25_scores[doc_idx] = bm25_scores.get(doc_idx, 0.0) + idf * (tf * (k1 + 1.0)) / max(1e-6, denom)
+            for doc_idx, contrib in plist[:512]:
+                bm25_scores[doc_idx] = bm25_scores.get(doc_idx, 0.0) + contrib
+
+        candidate_indices: set[int] = set(bm25_scores.keys())
 
         # If query has few/no lexical hits on a small profile, evaluate all docs for turn-stage priors.
         if len(candidate_indices) < min(self.n_docs, max(k * 4, 24)):
@@ -217,10 +234,20 @@ class RetrieverIndex:
                 if len(candidate_indices) < k:
                     candidate_indices.update(range(min(self.n_docs, max(k * 4, 16))))
 
+        # Cap candidate scoring to top 128 BM25 hits via heapq.nlargest so 10,000+ pairs stay sub-3ms.
+        if len(candidate_indices) > 128:
+            ranked_candidates = heapq.nlargest(
+                128,
+                candidate_indices,
+                key=lambda i: (bm25_scores.get(i, 0.0), float(self.examples[i].created_at or 0.0)),
+            )
+        else:
+            ranked_candidates = list(candidate_indices)
+
         ref_now = now_ts if now_ts is not None else time.time()
         scored: list[RetrievedExample] = []
 
-        for idx in candidate_indices:
+        for idx in ranked_candidates:
             ex = self.examples[idx]
             d_tf = self.doc_tfs[idx]
             bm25 = bm25_scores.get(idx, 0.0)
