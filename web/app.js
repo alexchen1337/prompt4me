@@ -187,7 +187,11 @@
     telRam: document.getElementById("telRam"),
     telemetryModelLine: document.getElementById("telemetryModelLine"),
     ctxStageBadge: document.getElementById("ctxStageBadge"),
+    ctxStepper: document.getElementById("ctxStepper"),
     ctxBudget: document.getElementById("ctxBudget"),
+    vfName: document.getElementById("vfName"),
+    vfMeta: document.getElementById("vfMeta"),
+    vfRhythm: document.getElementById("vfRhythm"),
     ctxGoal: document.getElementById("ctxGoal"),
     ctxPrior: document.getElementById("ctxPrior"),
     ctxPriorRow: document.getElementById("ctxPriorRow"),
@@ -349,10 +353,21 @@
     els.telSpeed.textContent = tel.tokens_per_sec ? `${tel.tokens_per_sec.toFixed(1)} t/s` : "—";
     els.telCached.textContent = `${tel.cached_tokens || 0} tok`;
     els.telRam.textContent = `~${tel.mobile_ram_mb || 0} MB`;
-    els.telemetryModelLine.textContent = `${tel.model_name} (${tel.model_size_mb} MB) · ${tel.engine} · local only`;
+    els.telemetryModelLine.textContent = `${tel.model_name} (${tel.model_size_mb} MB) · ${tel.engine} · local`;
 
     const ctx = data.context || null;
     if (ctx && els.ctxStageBadge) {
+      const stage = ctx.turn_stage || "early_steer";
+      if (els.ctxStepper) {
+        els.ctxStepper.dataset.stage = stage;
+        const order = ["early_steer", "mid_verify", "late_ship"];
+        const curIdx = Math.max(0, order.indexOf(stage));
+        els.ctxStepper.querySelectorAll(".step-node").forEach((node) => {
+          const idx = order.indexOf(node.dataset.step);
+          node.classList.toggle("active", idx === curIdx);
+          node.classList.toggle("done", idx < curIdx);
+        });
+      }
       els.ctxStageBadge.textContent = ctx.turn_stage_label || `Prompt #${ctx.next_turn_number}`;
       const pct = Math.round((ctx.compression_ratio || 0) * 100);
       els.ctxBudget.textContent =
@@ -488,6 +503,39 @@
       s.textContent = tag;
       els.voiceTags.appendChild(s);
     });
+    renderVoiceFingerprint(data.active, data.stats.total_examples);
+  }
+
+  function renderVoiceFingerprint(profile, totalExamples) {
+    if (!els.vfName || !profile) return;
+    const v = profile.voice || {};
+    const punct = v.trailing_punctuation === "none" ? "no period" : v.trailing_punctuation || "standard";
+    els.vfName.textContent = profile.name || "Active Voice";
+    els.vfMeta.textContent = `${v.casing || "mixed"} · ${punct} · ~${Math.round(v.avg_words || 0)}w avg · ${totalExamples || 0} pairs`;
+    if (!els.vfRhythm) return;
+    const byTurn = profile.avg_words_by_turn || {};
+    const rows = [
+      ["T2", Number(byTurn["2"] ?? v.avg_words ?? 8)],
+      ["T3", Number(byTurn["3"] ?? v.avg_words ?? 8)],
+      ["T4+", Number(byTurn["4+"] ?? v.avg_words ?? 7)],
+    ];
+    const maxW = Math.max(16, ...rows.map((r) => r[1]));
+    els.vfRhythm.innerHTML = "";
+    rows.forEach(([label, val]) => {
+      const group = document.createElement("div");
+      group.className = "vf-bar-group";
+      const track = document.createElement("div");
+      track.className = "vf-bar-track";
+      const fill = document.createElement("div");
+      fill.className = "vf-bar-fill";
+      fill.style.width = `${Math.max(14, Math.min(100, Math.round((val / maxW) * 100)))}%`;
+      track.appendChild(fill);
+      const lbl = document.createElement("span");
+      lbl.className = "vf-bar-label";
+      lbl.textContent = `${label} · ${val.toFixed(1)}w`;
+      group.append(track, lbl);
+      els.vfRhythm.appendChild(group);
+    });
   }
 
   async function loadModels() {
@@ -576,6 +624,17 @@
     });
   }
 
+  const HARVEST_ICONS = {
+    claude_code: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/></svg>',
+    codex: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
+    antigravity: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/></svg>',
+    gemini_cli: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2Z"/></svg>',
+    cursor: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 4 7 16 2.5-6.5L20 11Z"/></svg>',
+    cline: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="16" height="12" x="4" y="6" rx="2"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/></svg>',
+    opencode: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
+    downloads: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+  };
+
   async function loadHarvestSources() {
     if (!els.harvestSourcesGrid) return;
     try {
@@ -590,6 +649,10 @@
         cb.type = "checkbox";
         cb.value = s.id;
         cb.checked = Boolean(s.available);
+        const glyph = document.createElement("span");
+        glyph.className = "harvest-glyph";
+        glyph.setAttribute("aria-hidden", "true");
+        glyph.innerHTML = HARVEST_ICONS[s.id] || HARVEST_ICONS.downloads;
         const copy = document.createElement("div");
         copy.className = "harvest-item-copy";
         const title = document.createElement("span");
@@ -602,7 +665,7 @@
         const count = document.createElement("span");
         count.className = "harvest-count" + (s.available ? " found" : "");
         count.textContent = s.available ? `${s.file_count} found` : "0";
-        label.append(cb, copy, count);
+        label.append(cb, glyph, copy, count);
         els.harvestSourcesGrid.appendChild(label);
       });
     } catch {

@@ -66,11 +66,19 @@
       this.acceptBtn.type = "button";
       this.acceptBtn.title = "Accept into prompt box (never auto-sends)";
 
+      this.indicator = el("span", "p4m-indicator");
       this.dot = el("span", "p4m-local-dot");
+      this.wave = el("span", "p4m-wave");
+      this.wave.setAttribute("aria-hidden", "true");
+      for (let i = 0; i < 5; i += 1) {
+        this.wave.appendChild(document.createElement("span"));
+      }
+      this.indicator.append(this.dot, this.wave);
+
       this.primaryText = el("span", "p4m-pill-text", "");
       this.keycap = el("kbd", "p4m-keycap", "Tab");
 
-      this.acceptBtn.append(this.dot, this.primaryText, this.keycap);
+      this.acceptBtn.append(this.indicator, this.primaryText, this.keycap);
 
       const actions = el("div", "p4m-pill-actions");
       this.regenBtn = el("button", "p4m-icon-btn");
@@ -97,10 +105,13 @@
 
       this.pill.append(mainRow, this.subRow);
 
-      // Subtle post-prefill confirmation strip
+      // Subtle post-prefill confirmation strip with crisp checkmark
       this.noticeBar = el("div", "p4m-notice");
       this.noticeBar.dataset.state = "hidden";
-      this.noticeBar.textContent = "Pre-filled · edit or press Enter to send";
+      this.noticeBar.innerHTML =
+        '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+      this.noticeText = el("span", "", "Pre-filled · edit freely, press Enter to send");
+      this.noticeBar.appendChild(this.noticeText);
 
       // Insert pill & notice above the composer surface
       this.composerEl.insertBefore(this.pill, this.composerEl.firstChild);
@@ -186,7 +197,7 @@
     }
 
     showNotice(text) {
-      this.noticeBar.textContent = text;
+      this.noticeText.textContent = text;
       this.noticeBar.dataset.state = "visible";
       clearTimeout(this.prefillNoticeTimer);
       this.prefillNoticeTimer = setTimeout(() => {
@@ -228,7 +239,6 @@
 
       if (assistantCtx && submittedText.trim()) {
         const msgs = (this.getMessages() || []).filter((m) => m.role === "user");
-        // Current message may already be pushed into thread.messages by host before consumeSubmission.
         const lastMsg = msgs[msgs.length - 1];
         const priorUsers =
           lastMsg && lastMsg.content.trim() === submittedText.trim()
@@ -307,18 +317,28 @@
 
       this.primaryText.textContent = data.primary;
       this.altContainer.innerHTML = "";
-      (data.alternates || []).slice(0, 2).forEach((alt) => {
-        const chip = el("button", "p4m-alt-chip", alt);
+      (data.alternates || []).slice(0, 2).forEach((alt, idx) => {
+        const chip = el("button", "p4m-alt-chip");
         chip.type = "button";
         chip.title = "Pre-fill this alternate follow-up";
+        const num = el("span", "p4m-alt-idx", String(idx + 1));
+        const txt = el("span", "p4m-alt-label", alt);
+        chip.append(num, txt);
         chip.addEventListener("click", () => this.accept(alt, "alternate"));
         this.altContainer.appendChild(chip);
       });
 
       const tel = data.telemetry || {};
       const ctx = data.context || {};
-      const turnLabel = ctx.turn_stage_label || (INTENT_LABELS[data.intent] || "Follow-up");
-      const ms = tel.latency_ms ? `${Math.round(tel.latency_ms)}ms` : "local";
+      const n = ctx.next_turn_number || 2;
+      const turnLabel = ctx.turn_stage_label
+        ? (n <= 2 ? "T2 · Steer" : n === 3 ? "T3 · Verify" : `T${n} · Ship`)
+        : (INTENT_LABELS[data.intent] || "Follow-up");
+      const ms = tel.latency_ms
+        ? tel.latency_ms >= 1000
+          ? `${(tel.latency_ms / 1000).toFixed(1)}s`
+          : `${Math.round(tel.latency_ms)}ms`
+        : "local";
       const modelShort = tel.model_name || "local LLM";
       this.metaBadge.textContent = `${turnLabel} · ${modelShort} · ${ms}`;
 
@@ -348,7 +368,7 @@
       this.isLoading = true;
       this._updateKeycapLabel();
 
-      this.primaryText.textContent = "Predicting your next reply locally…";
+      this.primaryText.textContent = "Drafting your next reply locally…";
       this.altContainer.innerHTML = "";
       this.metaBadge.textContent = "local LLM · zero API key";
       this.pill.dataset.state = "loading";

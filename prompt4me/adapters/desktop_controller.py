@@ -156,6 +156,14 @@ class DesktopController:
         async with self._predict_lock:
             if _window_stale():
                 return None
+            await self._broadcast(
+                "desktop_predicting",
+                {
+                    "source_event": source_event,
+                    "surface": surface,
+                    "target_window": win.to_dict() if win else None,
+                },
+            )
             pred = await self._run_prediction(PredictRequest(surface=surface, messages=messages))
             if _window_stale():
                 return None
