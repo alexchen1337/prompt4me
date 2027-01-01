@@ -23,11 +23,11 @@ const IS_SOFTWARE_GL =
   process.env.DISPLAY === ":98" ||
   process.env.DISPLAY === ":99";
 
-// Sleek shadow-safe inline prompt-strip canvas (28px side, 20px top, 26px bottom shadow margin).
-const PILL_WIDTH = 700;
-const PILL_HEIGHT = 172;
+// Sculpted Smoked-Obsidian anchor canvas (28px side, 20px top, 54px bottom flight runway).
+const PILL_WIDTH = 704;
+const PILL_HEIGHT = 210;
 const SHADOW_TOP = 20;
-const SHADOW_BOTTOM = 26;
+const SHADOW_BOTTOM = 54;
 const AUTO_FADE_MS = 20_000;
 const IS_MAC = process.platform === "darwin";
 const IS_LINUX = process.platform === "linux";
@@ -182,8 +182,8 @@ function positionPillAtAnchor(win, anchor) {
   const wa = display.workArea;
   const centerX = ax + aw / 2;
   let x = Math.round(centerX - PILL_WIDTH / 2);
-  // Align bottom edge of the visible glass bar cleanly 10px ABOVE anchor.y!
-  let y = Math.round(ay - (PILL_HEIGHT - SHADOW_BOTTOM) - 10);
+  // Align bottom edge of the visible sculpted anchor cleanly 12px ABOVE anchor.y!
+  let y = Math.round(ay - (PILL_HEIGHT - SHADOW_BOTTOM) - 12);
   let edge = "bottom";
 
   if (y + SHADOW_TOP < wa.y + 4) {
@@ -288,7 +288,9 @@ function armTabShortcut(isTerminal, predictionId) {
         const choice = armedChoice || "primary";
         disarmTabShortcut({ silent: true });
         sendFlash(choice);
-        daemonPost("/api/v1/desktop/accept", { choice, prediction_id: pid });
+        setTimeout(() => {
+          daemonPost("/api/v1/desktop/accept", { choice, prediction_id: pid });
+        }, 80);
       });
     } catch (_) {
       tabArmed = false;
@@ -405,19 +407,25 @@ function registerShortcuts() {
       const choice = armedChoice || "primary";
       disarmTabShortcut({ silent: true });
       sendFlash(choice);
-      daemonPost("/api/v1/desktop/accept", { choice, prediction_id: pid });
+      setTimeout(() => {
+        daemonPost("/api/v1/desktop/accept", { choice, prediction_id: pid });
+      }, 80);
     }],
     ["CommandOrControl+Alt+1", () => {
       const pid = armedPredictionId;
       disarmTabShortcut();
       sendFlash("alt_0");
-      daemonPost("/api/v1/desktop/accept", { choice: "alt_0", prediction_id: pid });
+      setTimeout(() => {
+        daemonPost("/api/v1/desktop/accept", { choice: "alt_0", prediction_id: pid });
+      }, 80);
     }],
     ["CommandOrControl+Alt+2", () => {
       const pid = armedPredictionId;
       disarmTabShortcut();
       sendFlash("alt_1");
-      daemonPost("/api/v1/desktop/accept", { choice: "alt_1", prediction_id: pid });
+      setTimeout(() => {
+        daemonPost("/api/v1/desktop/accept", { choice: "alt_1", prediction_id: pid });
+      }, 80);
     }],
     ["CommandOrControl+Alt+P", () => { sendFlash("capture"); daemonPost("/api/v1/desktop/capture", {}); }],
     ["CommandOrControl+Alt+E", () => {

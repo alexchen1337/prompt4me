@@ -18,55 +18,76 @@
         aria-live="polite"
         aria-label="prompt4me inline prompt prediction"
       >
-        <!-- Subtle hover-only top grab line to nudge vertically/horizontally if desired -->
-        <div class="grab-handle" id="dragBar" title="Drag to nudge · Double-click to snap"></div>
-        <div class="specular-sweep" aria-hidden="true"></div>
+        <div class="strip-body">
+          <!-- Subtle hover-only top grab line to nudge vertically/horizontally if desired -->
+          <div class="grab-handle" id="dragBar" title="Drag to nudge · Double-click to snap"></div>
+          <div class="specular-sweep" aria-hidden="true"></div>
 
-        <!-- Row 1: Primary 1-click / Tab autofill action -->
-        <div class="row-primary" id="rowPrimary">
-          <button type="button" class="primary-hit" id="primaryBtn" title="Click or press Tab to autofill (never auto-sends)">
-            <span class="dot" id="statusDot" aria-hidden="true"></span>
-            <span class="hero-text" id="primaryText"></span>
-          </button>
-
-          <input type="text" class="inline-edit" id="inlineEdit" hidden autocomplete="off" spellcheck="false" />
-
-          <div class="right-cluster">
-            <button type="button" class="refined-chip" id="refinedBtn" hidden title="Apply refined local LLM draft">✦ refined</button>
-
-            <div class="hover-tools" aria-label="Quick controls">
-              <button type="button" class="voice-chip" id="voiceBtn" title="Cycle voice persona">@alex</button>
-              <span class="meta-hint" id="metaHint"></span>
-              <button type="button" class="icon-btn" id="refreshBtn" title="Regenerate" aria-label="Regenerate">
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M13 8a5 5 0 1 1-1.46-3.54"/>
-                  <path d="M13 2.5v3h-3"/>
+          <!-- Row 1: Primary 1-click / Tab autofill action -->
+          <div class="row-primary" id="rowPrimary">
+            <button type="button" class="primary-hit" id="primaryBtn" title="Click or press Tab to autofill (never auto-sends)">
+              <span class="brand-glyph" id="statusDot" aria-hidden="true">
+                <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 2.75v3.1a2.6 2.6 0 0 0 2.6 2.6H11"/>
+                  <path d="M8.5 5.95 11.2 8.45 8.5 10.95"/>
                 </svg>
-              </button>
-              <button type="button" class="icon-btn" id="editBtn" title="Edit before autofill" aria-label="Edit draft">
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M10.5 2.5l3 3L5 14H2v-3l8.5-8.5Z"/>
-                </svg>
-              </button>
-              <button type="button" class="icon-btn" id="dismissBtn" title="Dismiss (Esc)" aria-label="Dismiss">
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
-                  <path d="M4 4l8 8M12 4l-8 8"/>
-                </svg>
-              </button>
+              </span>
+              <span class="hero-text" id="primaryText"></span>
+            </button>
+
+            <input type="text" class="inline-edit" id="inlineEdit" hidden autocomplete="off" spellcheck="false" />
+
+            <div class="right-cluster">
+              <button type="button" class="refined-chip" id="refinedBtn" hidden title="Apply refined local LLM draft">Refined</button>
+
+              <div class="hover-tools" aria-label="Quick controls">
+                <button type="button" class="voice-chip" id="voiceBtn" title="Cycle voice persona">@alex</button>
+                <span class="meta-hint" id="metaHint"></span>
+                <button type="button" class="icon-btn" id="refreshBtn" title="Regenerate" aria-label="Regenerate">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M13 8a5 5 0 1 1-1.46-3.54"/>
+                    <path d="M13 2.5v3h-3"/>
+                  </svg>
+                </button>
+                <button type="button" class="icon-btn" id="editBtn" title="Edit before autofill" aria-label="Edit draft">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M10.5 2.5l3 3L5 14H2v-3l8.5-8.5Z"/>
+                  </svg>
+                </button>
+                <button type="button" class="icon-btn" id="dismissBtn" title="Dismiss (Esc)" aria-label="Dismiss">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                    <path d="M4 4l8 8M12 4l-8 8"/>
+                  </svg>
+                </button>
+              </div>
+
+              <button type="button" class="shortcut-pill" id="shortcutPill" title="Autofill draft (never auto-sends)">Tab ⇥</button>
             </div>
+          </div>
 
-            <button type="button" class="shortcut-pill" id="shortcutPill" title="Autofill draft (never auto-sends)">Tab</button>
+          <!-- Row 2: Whisper alternate strip (hairline divider, zero nested pill clutter) -->
+          <div class="row-alts" id="altsContainer"></div>
+
+          <!-- Micro-capsule toast for injected / error states -->
+          <div class="row-toast" id="toastRail" hidden>
+            <span class="toast-text" id="toastText"></span>
+            <button type="button" class="toast-action" id="toastAction" hidden>Undo</button>
           </div>
         </div>
 
-        <!-- Row 2: Whisper alternate strip (26px hairline, zero nested pill clutter) -->
-        <div class="row-alts" id="altsContainer"></div>
+        <!-- Sculpted chamfered optical pointer docking the anchor to the composer -->
+        <div class="anchor-caret" aria-hidden="true"></div>
+      </div>
 
-        <!-- Micro-capsule toast for injected / error states -->
-        <div class="row-toast" id="toastRail" hidden>
-          <span class="toast-text" id="toastText"></span>
-          <button type="button" class="toast-action" id="toastAction" hidden>Undo</button>
-        </div>
+      <!-- Swift downward dive clone launched from anchor into the chat composer -->
+      <div class="flight-pill" id="flightPill" aria-hidden="true">
+        <span class="flight-glyph" aria-hidden="true">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 2.75v3.1a2.6 2.6 0 0 0 2.6 2.6H11"/>
+            <path d="M8.5 5.95 11.2 8.45 8.5 10.95"/>
+          </svg>
+        </span>
+        <span class="flight-text" id="flightText"></span>
       </div>
     </div>
 

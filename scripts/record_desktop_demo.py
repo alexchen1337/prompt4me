@@ -100,23 +100,29 @@ def _make_html_pages(tmp: Path) -> tuple[Path, Path]:
     ag_html.write_text(
         """<!DOCTYPE html><html><head><meta charset="utf-8"><title>prompt4me - Antigravity</title>
 <style>
-  body { margin:0; font-family: Inter, system-ui, sans-serif; background:#fafafa; color:#18181b; display:flex; flex-direction:column; height:100vh; }
-  header { padding:12px 22px; background:#fff; border-bottom:1px solid #e5e5e0; display:flex; justify-content:space-between; align-items:center; }
-  .badge { font-size:11px; font-weight:600; background:#f4f4f1; border:1px solid #e5e5e0; padding:3px 9px; border-radius:6px; }
-  .sub { font-size:11px; color:#71717a; font-family: monospace; }
-  main { flex:1; padding:22px 48px; overflow:hidden; display:flex; flex-direction:column; gap:14px; }
-  .u { align-self:flex-end; background:#ecece7; padding:9px 14px; border-radius:14px 14px 4px 14px; max-width:75%; font-size:13.5px; }
-  .a { font-size:13.5px; line-height:1.55; max-width:85%; }
-  .role { font-size:10.5px; font-weight:600; color:#71717a; margin-bottom:4px; }
-  .dock { padding:12px 48px 22px; background:#fafafa; }
-  textarea { width:100%; box-sizing:border-box; border:1px solid #d4d4cd; border-radius:12px; padding:12px 14px; font-size:14px; font-family:inherit; resize:none; background:#fff; box-shadow:0 2px 8px rgba(0,0,0,0.04); }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:#fafaf7; color:#141413; display:flex; flex-direction:column; height:100vh; -webkit-font-smoothing: antialiased; }
+  header { padding:13px 26px; background:#f5f4ef; border-bottom:1px solid rgba(20,20,19,0.08); display:flex; justify-content:space-between; align-items:center; }
+  .h-left { display:flex; align-items:center; gap:10px; }
+  .badge { font-size:11px; font-weight:600; color:#4c4b45; background:#fff; border:1px solid rgba(20,20,19,0.10); padding:3px 9px; border-radius:6px; box-shadow:0 1px 2px rgba(20,20,19,0.04); }
+  .title { font-size:13.5px; font-weight:600; letter-spacing:-0.015em; }
+  .sub { font-size:11px; color:#7c7a72; font-family: ui-monospace, monospace; }
+  main { flex:1; padding:30px 76px; overflow:hidden; display:flex; flex-direction:column; gap:18px; }
+  .u { align-self:flex-end; background:#efeee8; border:1px solid rgba(20,20,19,0.07); padding:10px 15px; border-radius:16px 16px 4px 16px; max-width:74%; font-size:13.5px; line-height:1.45; }
+  .a { font-size:14px; line-height:1.62; max-width:86%; color:#1f1f1d; }
+  .role { font-size:11px; font-weight:600; color:#7c7a72; margin-bottom:5px; letter-spacing:0.01em; }
+  .dock { padding:12px 76px 26px; }
+  .composer { display:flex; align-items:flex-end; gap:10px; background:#ffffff; border:1px solid rgba(20,20,19,0.14); border-radius:16px; padding:11px 12px 11px 15px; box-shadow:0 8px 24px -10px rgba(20,20,19,0.12), 0 2px 6px -2px rgba(20,20,19,0.04); }
+  textarea { flex:1; border:none; outline:none; background:transparent; font-size:14px; font-family:inherit; resize:none; color:#141413; line-height:1.45; padding:0; }
+  textarea::placeholder { color:#8f8d85; }
+  .send { width:28px; height:28px; border-radius:999px; border:none; background:#141413; color:#fafaf7; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; font-size:13px; font-weight:600; }
 </style></head><body>
-<header><div><span class="badge">Antigravity Desktop</span> &nbsp;<strong>Daemon Resilience Thread</strong></div><span class="sub">transcript.jsonl · live tail</span></header>
+<header><div class="h-left"><span class="badge">Antigravity</span><span class="title">Daemon Resilience Thread</span></div><span class="sub">transcript.jsonl · live tail</span></header>
 <main>
   <div class="u">Make the local prediction daemon resilient if llama-server restarts.</div>
   <div class="a"><div class="role">Gemini Neon · Antigravity</div>I added retry backoff, a circuit breaker wrapper class, and a YAML config loader for the local daemon. All settings can live in config.yaml. Ready for the next step.</div>
 </main>
-<div class="dock"><textarea id="box" rows="2" placeholder="Reply to agent (bar pops right above prompt · Tab or click to autofill)…"></textarea></div>
+<div class="dock"><div class="composer"><textarea id="box" rows="2" placeholder="Reply to agent…"></textarea><button class="send" aria-label="Send">↑</button></div></div>
 <script>document.getElementById('box').focus();</script>
 </body></html>""",
         encoding="utf-8",
@@ -127,22 +133,27 @@ def _make_html_pages(tmp: Path) -> tuple[Path, Path]:
     gpt_html.write_text(
         """<!DOCTYPE html><html><head><meta charset="utf-8"><title>ChatGPT — Mobile LLM Comparison</title>
 <style>
-  body { margin:0; font-family: Inter, system-ui, sans-serif; background:#ffffff; color:#18181b; display:flex; flex-direction:column; height:100vh; }
-  header { padding:12px 24px; border-bottom:1px solid #ecece7; display:flex; justify-content:space-between; align-items:center; }
-  .tag { font-size:11px; font-weight:600; color:#b45309; background:#fffbeb; border:1px solid #fde68a; padding:3px 9px; border-radius:999px; }
-  main { flex:1; padding:26px 84px; display:flex; flex-direction:column; gap:16px; }
-  .u { align-self:flex-end; background:#f4f4f4; padding:10px 16px; border-radius:18px; font-size:14px; }
-  .a { font-size:14px; line-height:1.62; color:#27272a; background:#fafafa; border:1px solid #ecece7; padding:14px 18px; border-radius:12px; }
-  .role { font-size:11px; font-weight:600; color:#71717a; margin-bottom:5px; }
-  .dock { padding:12px 84px 22px; }
-  textarea { width:100%; box-sizing:border-box; border:1px solid #d4d4d8; border-radius:18px; padding:13px 16px; font-size:14px; font-family:inherit; resize:none; background:#fff; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:#ffffff; color:#141413; display:flex; flex-direction:column; height:100vh; -webkit-font-smoothing: antialiased; }
+  header { padding:13px 26px; border-bottom:1px solid rgba(20,20,19,0.08); display:flex; justify-content:space-between; align-items:center; }
+  header strong { font-size:14px; font-weight:600; letter-spacing:-0.015em; }
+  .tag { font-size:11px; font-weight:500; color:#575650; background:#f4f3ee; border:1px solid rgba(20,20,19,0.09); padding:3px 10px; border-radius:999px; }
+  main { flex:1; padding:30px 92px; display:flex; flex-direction:column; gap:18px; }
+  .u { align-self:flex-end; background:#f3f2ec; padding:10px 16px; border-radius:18px; font-size:14px; color:#141413; }
+  .a { font-size:14px; line-height:1.64; color:#232321; background:#fafaf7; border:1px solid rgba(20,20,19,0.07); padding:15px 18px; border-radius:14px; }
+  .role { font-size:11px; font-weight:600; color:#7c7a72; margin-bottom:5px; }
+  .dock { padding:12px 92px 26px; }
+  .composer { display:flex; align-items:flex-end; gap:10px; background:#fff; border:1px solid rgba(20,20,19,0.14); border-radius:20px; padding:11px 12px 11px 16px; box-shadow:0 8px 24px -10px rgba(20,20,19,0.12), 0 2px 6px -2px rgba(20,20,19,0.04); }
+  textarea { flex:1; border:none; outline:none; background:transparent; font-size:14px; font-family:inherit; resize:none; color:#141413; line-height:1.45; padding:0; }
+  textarea::placeholder { color:#8f8d85; }
+  .send { width:28px; height:28px; border-radius:999px; border:none; background:#141413; color:#fafaf7; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; font-size:13px; font-weight:600; }
 </style></head><body>
-<header><strong>ChatGPT</strong><span class="tag">Zero Browser Extension · Plain Chrome Window</span></header>
+<header><strong>ChatGPT</strong><span class="tag">Zero extension · plain Chrome</span></header>
 <main>
   <div class="u">Which tiny local LLM should I ship for mobile follow-up prediction?</div>
   <div class="a"><div class="role">ChatGPT</div>Qwen3.5 0.8B (507 MB) gives the sharpest persona fidelity at ~41 tok/s on CPU, while SmolLM2 360M (258 MB) fits in ~420 MB RAM for older phones. Want me to draft a 4-page architecture RFC comparing both models before we run a local benchmark?</div>
 </main>
-<div class="dock"><textarea id="gptbox" rows="2" placeholder="Message ChatGPT (1-click or Tab autofills draft — never auto-sends)…"></textarea></div>
+<div class="dock"><div class="composer"><textarea id="gptbox" rows="2" placeholder="Message ChatGPT…"></textarea><button class="send" aria-label="Send">↑</button></div></div>
 <script>document.getElementById('gptbox').focus();</script>
 </body></html>""",
         encoding="utf-8",
@@ -345,7 +356,7 @@ uvicorn.run(app, host="127.0.0.1", port={PORT}, log_level="warning")
             # Perform real 1-click autofill directly on Row 1 primary text above ChatGPT's textarea!
             anchor2 = st2.get("anchor") or {"x": 300, "y": 580, "width": 680}
             cx2 = int(anchor2["x"] + anchor2["width"] // 2 - 90)
-            cy2 = int(anchor2["y"] - 64)
+            cy2 = int(anchor2["y"] - 62)
             subprocess.run(["xdotool", "mousemove", str(cx2), str(cy2)], env=_env(), capture_output=True)
             time.sleep(0.35)
             subprocess.run(["xdotool", "click", "1"], env=_env(), capture_output=True)
@@ -421,20 +432,20 @@ root.title("Slack — #engineering")
 root.geometry("980x560+150+90")
 root.configure(bg="#ffffff")
 
-hdr = tk.Frame(root, bg="#f8f8f6", height=48)
+hdr = tk.Frame(root, bg="#f5f4ef", height=48)
 hdr.pack(fill="x")
-tk.Label(hdr, text="#engineering  ·  Native Desktop GUI App (Tkinter)", bg="#f8f8f6", fg="#18181b", font=("Inter", 13, "bold")).pack(side="left", padx=20, pady=12)
+tk.Label(hdr, text="#engineering  ·  Native Desktop GUI App (Tkinter)", bg="#f5f4ef", fg="#141413", font=("Inter", 13, "bold")).pack(side="left", padx=24, pady=13)
 
 body = tk.Frame(root, bg="#ffffff")
-body.pack(fill="both", expand=True, padx=28, pady=18)
-tk.Label(body, text="Alex  17:38", bg="#ffffff", fg="#71717a", font=("Inter", 10, "bold"), anchor="w").pack(fill="x")
+body.pack(fill="both", expand=True, padx=32, pady=22)
+tk.Label(body, text="Alex  17:38", bg="#ffffff", fg="#7c7a72", font=("Inter", 10, "bold"), anchor="w").pack(fill="x")
 msg = "I merged the new local daemon retry loop with a 3s timeout, SQLite WAL journaling, and a background watcher thread. Let me know if anything looks risky before we cut a release."
-tk.Label(body, text=msg, bg="#f4f4f1", fg="#18181b", font=("Inter", 12), wraplength=880, justify="left", anchor="w", padx=16, pady=14).pack(fill="x", pady=(4, 16))
+tk.Label(body, text=msg, bg="#f6f5f1", fg="#1f1f1d", font=("Inter", 12), wraplength=860, justify="left", anchor="w", padx=18, pady=15).pack(fill="x", pady=(6, 16))
 
 dock = tk.Frame(body, bg="#ffffff")
 dock.pack(side="bottom", fill="x", pady=(0, 14))
-tk.Label(dock, text="Reply to #engineering (bar pops above reply box · Tab or click to autofill):", bg="#ffffff", fg="#52525b", font=("Inter", 10), anchor="w").pack(fill="x", pady=(0, 6))
-txt = tk.Text(dock, height=2, font=("Inter", 12), bd=1, relief="solid", padx=10, pady=8)
+tk.Label(dock, text="Reply to #engineering", bg="#ffffff", fg="#7c7a72", font=("Inter", 10), anchor="w").pack(fill="x", pady=(0, 6))
+txt = tk.Text(dock, height=2, font=("Inter", 12), bd=0, relief="flat", bg="#fafaf7", fg="#141413", insertbackground="#141413", highlightthickness=1, highlightbackground="#d9d8d1", highlightcolor="#9c9a92", padx=12, pady=10)
 txt.pack(fill="x")
 txt.focus_force()
 root.mainloop()

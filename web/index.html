@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>prompt4me — Local Follow-Up Prompt Predictor</title>
   <meta name="description" content="Open-source, zero-API-key follow-up prompt prediction powered by ultra-lightweight local LLMs across Antigravity, ChatGPT, Claude, Terminal, and Mobile." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -16,9 +19,9 @@
     <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
       <div class="brand-row">
         <div class="brand-mark" aria-hidden="true">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M5 12h14" />
-            <path d="M13 6l6 6-6 6" />
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 2.75v3.1a2.6 2.6 0 0 0 2.6 2.6H11"/>
+            <path d="M8.5 5.95 11.2 8.45 8.5 10.95"/>
           </svg>
         </div>
         <div class="brand-copy">
@@ -155,9 +158,9 @@
       <div class="surface-frame" id="surfaceFrame">
         <div class="phone-shell" id="phoneShell">
           <div class="phone-status-bar" aria-hidden="true">
-            <span>9:41</span>
+            <span class="phone-time">9:41</span>
+            <span class="phone-island"></span>
             <span class="phone-model-label" id="phoneModelLabel">Local</span>
-            <span>●</span>
           </div>
           <div class="conversation-viewport" id="conversationViewport">
             <div class="messages-container" id="messagesContainer"></div>

@@ -57,6 +57,7 @@
       this.prefillNoticeTimer = null;
       this.requestSeq = 0;
       this.activeSuffixMatch = "";
+      this._pendingCommit = null;
 
       this._mountUI();
       this._bindEvents();
@@ -78,6 +79,9 @@
 
       this.indicator = el("span", "p4m-indicator");
       this.dot = el("span", "p4m-local-dot");
+      this.dot.setAttribute("aria-hidden", "true");
+      this.dot.innerHTML =
+        '<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2.75v3.1a2.6 2.6 0 0 0 2.6 2.6H11"/><path d="M8.5 5.95 11.2 8.45 8.5 10.95"/></svg>';
       this.wave = el("span", "p4m-wave");
       this.wave.setAttribute("aria-hidden", "true");
       for (let i = 0; i < 5; i += 1) {
@@ -86,11 +90,11 @@
       this.indicator.append(this.dot, this.wave);
 
       this.primaryText = el("span", "p4m-pill-text", "");
-      this.keycap = el("kbd", "p4m-keycap", "Tab");
+      this.keycap = el("kbd", "p4m-keycap", "Tab ⇥");
       this.acceptBtn.append(this.indicator, this.primaryText, this.keycap);
 
       const actions = el("div", "p4m-pill-actions");
-      this.refinedBtn = el("button", "p4m-refined-btn", "✦ refined");
+      this.refinedBtn = el("button", "p4m-refined-btn", "Refined");
       this.refinedBtn.type = "button";
       this.refinedBtn.hidden = true;
       this.refinedBtn.title = "Apply refined local LLM draft";
@@ -117,13 +121,16 @@
       this.metaBadge = el("span", "p4m-meta-badge", "");
       this.subRow.append(this.altContainer, this.metaBadge);
 
-      this.pill.append(mainRow, this.subRow);
+      this.anchorCaret = el("span", "p4m-anchor-caret");
+      this.anchorCaret.setAttribute("aria-hidden", "true");
+
+      this.pill.append(mainRow, this.subRow, this.anchorCaret);
 
       this.noticeBar = el("div", "p4m-notice");
       this.noticeBar.dataset.state = "hidden";
       this.noticeBar.innerHTML =
-        '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
-      this.noticeText = el("span", "", "Pre-filled · edit freely");
+        '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+      this.noticeText = el("span", "", "Filled · edit freely");
       this.noticeBar.appendChild(this.noticeText);
 
       this.composerEl.insertBefore(this.pill, this.composerEl.firstChild);
@@ -143,7 +150,7 @@
 
     _updateKeycapLabel() {
       const mobile = this.isMobileMode();
-      this.keycap.textContent = mobile ? "Tap / Space" : "Tab";
+      this.keycap.textContent = mobile ? "Tap" : "Tab ⇥";
       this.pill.dataset.mobile = mobile ? "true" : "false";
     }
 
@@ -208,6 +215,9 @@
       });
 
       this.inputEl.addEventListener("keydown", (e) => {
+        if (this._pendingCommit) {
+          this._flushPendingAccept();
+        }
         // Alt+R regenerates anytime
         if (e.altKey && e.key.toLowerCase() === "r") {
           e.preventDefault();
@@ -306,6 +316,9 @@
       const list = this._allCandidates();
       const active = list[this.cycleIndex] || list[0] || "";
       this.primaryText.textContent = active;
+      this.primaryText.classList.remove("p4m-text-slide");
+      void this.primaryText.offsetWidth;
+      this.primaryText.classList.add("p4m-text-slide");
       this.altContainer.querySelectorAll(".p4m-alt-chip").forEach((chip, idx) => {
         chip.classList.toggle("cycled", idx + 1 === this.cycleIndex);
       });
@@ -365,28 +378,132 @@
       }, 2400);
     }
 
-    accept(text, via = "click") {
-      if (!text) return;
-      this.lastUndoSnapshot = {
-        prevValue: this.inputEl.value,
-        prediction: this.currentPrediction,
-      };
-      this.lastAcceptedPredicted = text;
-      this._insertTextNative(text);
+    _flushPendingAccept() {
+      const pending = this._pendingCommit;
+      if (!pending) return;
+      this._pendingCommit = null;
+      clearTimeout(pending.timer);
+      if (pending.ghost && pending.ghost.parentNode) {
+        pending.ghost.parentNode.removeChild(pending.ghost);
+      }
+      this._insertTextNative(pending.text);
       this.inputEl.dispatchEvent(new Event("input", { bubbles: true }));
       this.pill.dataset.state = "hidden";
       this._syncGhost();
-      this.showNotice(
+      const box = this.composerEl.querySelector(".composer-box") || this.composerEl;
+      box.classList.remove("p4m-landed");
+      void box.offsetWidth;
+      box.classList.add("p4m-landed");
+      setTimeout(() => box.classList.remove("p4m-landed"), 360);
+      this.showNotice(pending.noticeLabel);
+      this.onPrefill({ text: pending.text, via: pending.via, prediction: pending.prediction });
+    }
+
+    accept(text, via = "click", sourceEl = null) {
+      if (!text) return;
+      if (this._pendingCommit) {
+        this._flushPendingAccept();
+      }
+      const prediction = this.currentPrediction;
+      this.lastUndoSnapshot = {
+        prevValue: this.inputEl.value,
+        prediction,
+      };
+      this.lastAcceptedPredicted = text;
+      const noticeLabel =
         via === "tab" || via === "tab_suffix"
-          ? "Pre-filled via Tab · edit freely"
+          ? "Filled via Tab · edit freely"
           : via === "space"
-          ? "Pre-filled via Space · edit freely"
-          : "Pre-filled · edit freely"
+          ? "Filled via Space · edit freely"
+          : "Filled · edit freely";
+
+      const prefersReduced =
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const originEl = sourceEl || this.primaryText;
+      const srcRect = originEl?.getBoundingClientRect?.();
+      const dstRect = this.inputEl?.getBoundingClientRect?.();
+      const canAnimate =
+        !prefersReduced &&
+        srcRect &&
+        dstRect &&
+        srcRect.width > 0 &&
+        dstRect.width > 0 &&
+        typeof document.createElement("div").animate === "function";
+
+      if (!canAnimate) {
+        this._insertTextNative(text);
+        this.inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+        this.pill.dataset.state = "hidden";
+        this._syncGhost();
+        this.showNotice(noticeLabel);
+        this.onPrefill({ text, via, prediction });
+        return;
+      }
+
+      const cs = window.getComputedStyle(this.inputEl);
+      const dstX = dstRect.left + (parseFloat(cs.paddingLeft) || 0);
+      const dstY = dstRect.top + (parseFloat(cs.paddingTop) || 0);
+      const dx = dstX - srcRect.left;
+      const dy = dstY - srcRect.top;
+      const srcStyle = window.getComputedStyle(originEl);
+
+      const ghost = el("div", "p4m-flight-ghost", text);
+      ghost.setAttribute("aria-hidden", "true");
+      ghost.style.left = `${srcRect.left}px`;
+      ghost.style.top = `${srcRect.top}px`;
+      ghost.style.maxWidth = `${Math.max(180, dstRect.width - 12)}px`;
+      ghost.style.fontFamily = cs.fontFamily;
+      ghost.style.fontSize = srcStyle.fontSize || "14px";
+      ghost.style.lineHeight = cs.lineHeight || "1.5";
+      document.body.appendChild(ghost);
+
+      this.pill.dataset.state = "launching";
+      const anim = ghost.animate(
+        [
+          {
+            transform: "translate3d(0, 0, 0) scale(1)",
+            opacity: 0.98,
+            color: "#f6f5f1",
+            backgroundColor: "rgba(22, 23, 27, 0.94)",
+            boxShadow: "0 12px 28px -8px rgba(0, 0, 0, 0.42)",
+          },
+          {
+            transform: `translate3d(${dx * 0.65}px, ${dy * 0.65}px, 0) scale(0.99)`,
+            opacity: 0.96,
+            color: cs.color || "#141413",
+            backgroundColor: "rgba(22, 23, 27, 0.16)",
+            boxShadow: "0 4px 12px -4px rgba(0, 0, 0, 0.16)",
+            offset: 0.65,
+          },
+          {
+            transform: `translate3d(${dx}px, ${dy}px, 0) scale(1)`,
+            opacity: 0,
+            color: cs.color || "#141413",
+            backgroundColor: "rgba(22, 23, 27, 0)",
+            boxShadow: "0 0 0 0 rgba(0, 0, 0, 0)",
+          },
+        ],
+        {
+          duration: 220,
+          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+          fill: "forwards",
+        }
       );
-      this.onPrefill({ text, via, prediction: this.currentPrediction });
+
+      const timer = setTimeout(() => {
+        this._flushPendingAccept();
+      }, 175);
+      this._pendingCommit = { text, via, prediction, noticeLabel, ghost, timer };
+      anim.onfinish = () => {
+        if (ghost.parentNode) ghost.parentNode.removeChild(ghost);
+      };
     }
 
     consumeSubmission(submittedText) {
+      if (this._pendingCommit) {
+        this._flushPendingAccept();
+      }
       const assistantCtx = this.lastAssistantContext;
       const predText = this.lastAcceptedPredicted || (this.currentPrediction ? this.currentPrediction.primary : "");
       let action = "manual";
@@ -488,8 +605,9 @@
         const chip = el("button", "p4m-alt-chip");
         chip.type = "button";
         chip.title = `Alt+${idx + 1} to pre-fill`;
-        chip.append(el("span", "p4m-alt-idx", String(idx + 1)), el("span", "p4m-alt-label", alt));
-        chip.addEventListener("click", () => this.accept(alt, "alternate"));
+        const altLabel = el("span", "p4m-alt-label", alt);
+        chip.append(el("span", "p4m-alt-idx", String(idx + 1)), altLabel);
+        chip.addEventListener("click", () => this.accept(alt, "alternate", altLabel));
         this.altContainer.appendChild(chip);
       });
 

@@ -24,6 +24,8 @@
     toastRail: document.getElementById("toastRail"),
     toastText: document.getElementById("toastText"),
     toastAction: document.getElementById("toastAction"),
+    flightPill: document.getElementById("flightPill"),
+    flightText: document.getElementById("flightText"),
   };
 
   const SHIFT_SVG = `<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"><path d="M6 1.8L10.3 6.2H7.8v4H4.2v-4H1.7L6 1.8Z"/></svg>`;
@@ -47,8 +49,10 @@
   let lastToastPredId = "";
   let toastTimer = null;
   let toastHardTimer = null;
+  let toastDelayTimer = null;
   let hideTimer = null;
   let draftingWatchdog = null;
+  let flightEndAt = 0;
   let ws = null;
   let wsRetryMs = 300;
   let wsTimer = null;
@@ -87,6 +91,10 @@
     clearTimeout(hideTimer);
     clearTimeout(toastTimer);
     clearTimeout(toastHardTimer);
+    clearTimeout(toastDelayTimer);
+    flightEndAt = 0;
+    els.flightPill?.classList.remove("flying");
+    els.shortcutPill?.classList.remove("key-pressed");
     currentPrediction = null;
     pendingTier1 = null;
     resetInteractionState();
@@ -104,12 +112,12 @@
     if (altNum !== null) {
       els.shortcutPill.className = "shortcut-pill alt-hl";
       els.shortcutPill.textContent =
-        preferTab && tabIsArmed ? "Tab" : `${mod} ${IS_MAC ? "⌥" : "Alt"} ${altNum}`;
+        preferTab && tabIsArmed ? "Tab ⇥" : `${mod} ${IS_MAC ? "⌥" : "Alt"} ${altNum}`;
       return;
     }
     els.shortcutPill.className = "shortcut-pill";
     if (tabIsArmed) {
-      els.shortcutPill.textContent = "Tab";
+      els.shortcutPill.textContent = "Tab ⇥";
     } else {
       els.shortcutPill.innerHTML = `${mod} ${SHIFT_SVG} Space`;
     }
@@ -209,6 +217,9 @@
     const choice = selectedIndex === 0 ? "primary" : `alt_${selectedIndex - 1}`;
     const displayText = selectedIndex === 0 ? (currentPrediction.primary || "") : (alts[selectedIndex - 1] || "");
     els.primaryText.textContent = displayText;
+    els.primaryText.classList.remove("hero-slide");
+    void els.primaryText.offsetWidth;
+    els.primaryText.classList.add("hero-slide");
     els.altsContainer.querySelectorAll(".alt-item").forEach((el, i) => {
       el.classList.toggle("selected", i === selectedIndex - 1);
     });
@@ -219,7 +230,11 @@
   function renderPrediction(pred, { tier = 1, isUpgrade = false, prevText = "", anchor = null, win = null } = {}) {
     clearTimeout(toastTimer);
     clearTimeout(toastHardTimer);
+    clearTimeout(toastDelayTimer);
     clearTimeout(hideTimer);
+    flightEndAt = 0;
+    els.flightPill?.classList.remove("flying");
+    els.shortcutPill?.classList.remove("key-pressed");
     if (!isUpgrade) {
       resetInteractionState();
     } else {
@@ -355,6 +370,29 @@
     }
   }
 
+  function getChoiceText(choice = "primary", customText = "") {
+    if (customText) return customText;
+    if (!currentPrediction) return "";
+    if (choice === "alt_0") return (currentPrediction.alternates || [])[0] || currentPrediction.primary || "";
+    if (choice === "alt_1") return (currentPrediction.alternates || [])[1] || currentPrediction.primary || "";
+    return currentPrediction.primary || "";
+  }
+
+  function launchFlight(choice = "primary", customText = "") {
+    const text = getChoiceText(choice, customText);
+    isAccepting = true;
+    els.shortcutPill?.classList.add("key-pressed");
+    if (!text || !els.flightPill || !els.flightText) return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return;
+    if (els.pill.dataset.state === "launching") return;
+    els.flightText.textContent = text;
+    els.pill.dataset.state = "launching";
+    els.flightPill.classList.remove("flying");
+    void els.flightPill.offsetWidth;
+    els.flightPill.classList.add("flying");
+    flightEndAt = Date.now() + 235;
+  }
+
   async function doAccept(choice = "primary", customText = "") {
     if (!api) return;
     const predId = currentPrediction?.prediction_id || "";
@@ -363,6 +401,8 @@
       flashEl.classList.add(choice === "primary" ? "flash-primary" : "flash-alt");
       setTimeout(() => flashEl.classList.remove("flash-primary", "flash-alt"), 130);
     }
+    launchFlight(choice, customText);
+    await new Promise((r) => setTimeout(r, 75));
     const res = await api.accept(choice, customText, predId);
     if (res && res.ok) {
       handleInjected(res);
@@ -379,11 +419,22 @@
     currentPrediction = null;
     pendingTier1 = null;
     els.refinedBtn.hidden = true;
-    showToast("✓ Filled · edit freely", {
-      actionLabel: payload.can_undo ? "Undo" : "",
-      onAction: payload.can_undo ? () => api.undo() : null,
-      durationMs: 1850,
-    });
+    const waitMs = Math.max(0, flightEndAt - Date.now());
+    clearTimeout(toastDelayTimer);
+    const present = () => {
+      els.flightPill?.classList.remove("flying");
+      els.shortcutPill?.classList.remove("key-pressed");
+      showToast("✓ Filled", {
+        actionLabel: payload.can_undo ? "Undo" : "",
+        onAction: payload.can_undo ? () => api.undo() : null,
+        durationMs: 1850,
+      });
+    };
+    if (waitMs > 0) {
+      toastDelayTimer = setTimeout(present, waitMs);
+    } else {
+      present();
+    }
   }
 
   function enterInlineEdit() {
@@ -572,7 +623,7 @@
     });
     api.onHotkeyFlash((action) => {
       if (action === "primary" || action === "alt_0" || action === "alt_1") {
-        isAccepting = true;
+        launchFlight(action);
       }
       if (action === "primary") {
         els.pill.classList.add("flash-primary");
