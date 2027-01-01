@@ -448,6 +448,19 @@ def _parse_antigravity_jsonl(raw_text: str) -> ParsedHistory:
     current: list[tuple[str, str]] = []
     current_conv_id: str | None = None
 
+    user_exact = {"user", "human", "user_request", "user_input", "user_turn", "user_message"}
+    asst_exact = {
+        "assistant",
+        "model",
+        "ai",
+        "agent",
+        "planner_response",
+        "model_response",
+        "assistant_response",
+        "model_turn",
+        "assistant_message",
+    }
+
     for line in raw_text.splitlines():
         line = line.strip()
         if not line:
@@ -459,7 +472,16 @@ def _parse_antigravity_jsonl(raw_text: str) -> ParsedHistory:
         if not isinstance(obj, dict):
             continue
 
-        conv_id = str(obj.get("conversation_id") or obj.get("session_id") or "")
+        step_obj = obj.get("step") if isinstance(obj.get("step"), dict) else None
+        node = step_obj or obj
+
+        conv_id = str(
+            obj.get("conversation_id")
+            or obj.get("session_id")
+            or node.get("conversation_id")
+            or node.get("session_id")
+            or ""
+        )
         if conv_id and current_conv_id and conv_id != current_conv_id:
             if current:
                 conversations.append(current)
@@ -467,27 +489,67 @@ def _parse_antigravity_jsonl(raw_text: str) -> ParsedHistory:
         if conv_id:
             current_conv_id = conv_id
 
-        role_raw = str(obj.get("role") or obj.get("type") or obj.get("sender") or "").lower()
-        msg_obj = obj.get("message") if isinstance(obj.get("message"), dict) else None
+        role_raw = str(
+            node.get("role")
+            or node.get("type")
+            or node.get("sender")
+            or node.get("author")
+            or node.get("kind")
+            or node.get("event")
+            or obj.get("role")
+            or obj.get("type")
+            or obj.get("sender")
+            or obj.get("author")
+            or obj.get("kind")
+            or obj.get("event")
+            or ""
+        ).lower()
+        msg_obj = node.get("message") if isinstance(node.get("message"), dict) else None
         if not role_raw and msg_obj:
-            role_raw = str(msg_obj.get("role") or "").lower()
+            role_raw = str(msg_obj.get("role") or msg_obj.get("author") or "").lower()
 
-        if role_raw in ("user", "human", "user_request", "user_input"):
+        if role_raw in user_exact or any(tok in role_raw for tok in ("user_input", "user_request", "user_turn")):
             role = "user"
-        elif role_raw in ("assistant", "model", "ai", "agent"):
+        elif role_raw in asst_exact or any(tok in role_raw for tok in ("planner_response", "model_response", "assistant_response")):
             role = "assistant"
         else:
             continue
 
-        raw_content: object = obj.get("content")
+        raw_content: object = None
+        if role == "user":
+            ui = node.get("userInput") or node.get("user_input")
+            if isinstance(ui, dict):
+                raw_content = ui.get("userResponse") or ui.get("user_response") or ui.get("text")
+                if raw_content is None and isinstance(ui.get("items"), list):
+                    raw_content = " ".join(
+                        str(it.get("text") or it.get("content") or "")
+                        for it in ui["items"]
+                        if isinstance(it, dict)
+                    )
+        else:
+            pr = node.get("plannerResponse") or node.get("planner_response")
+            if isinstance(pr, dict):
+                raw_content = (
+                    pr.get("modifiedResponse")
+                    or pr.get("modified_response")
+                    or pr.get("response")
+                    or pr.get("text")
+                )
+
         if raw_content is None:
-            raw_content = obj.get("text")
-        if raw_content is None:
-            raw_content = obj.get("parts")
+            for key in ("content", "text", "parts", "response", "user_response", "assistant_response", "prompt", "output"):
+                if node.get(key) is not None:
+                    raw_content = node.get(key)
+                    break
         if raw_content is None and msg_obj is not None:
             raw_content = msg_obj.get("content") or msg_obj.get("text") or msg_obj.get("parts")
-        if raw_content is None and isinstance(obj.get("message"), str):
-            raw_content = obj.get("message")
+        if raw_content is None and isinstance(node.get("message"), str):
+            raw_content = node.get("message")
+        if raw_content is None and step_obj is not None:
+            for key in ("content", "text", "parts", "response", "prompt", "output"):
+                if obj.get(key) is not None:
+                    raw_content = obj.get(key)
+                    break
 
         extracted = _extract_block_text(raw_content or "", allow_types=("text", "input_text", "output_text"))
         if role == "user":

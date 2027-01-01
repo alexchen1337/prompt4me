@@ -305,3 +305,30 @@ def test_tmux_watcher_debounce_and_self_injection_suppression(monkeypatch):
 
     emitted = asyncio.run(_run())
     assert emitted == ["tests/test_context.py .... 4 passed in 0.24s"]
+
+
+def test_electron_command_and_windows_surface_classification(tmp_path, monkeypatch):
+    from prompt4me import cli
+
+    # Direct Electron binary path wins when present
+    desk = tmp_path / "desktop"
+    bin_path = (
+        desk / "node_modules" / "electron" / "dist" / ("electron.exe" if os.name == "nt" else "electron")
+    )
+    bin_path.parent.mkdir(parents=True)
+    bin_path.write_text("", encoding="utf-8")
+    assert cli._resolve_electron_command(desk) == [str(bin_path), str(desk)]
+
+    # Fallback resolves npm.cmd / npm via shutil.which
+    empty_desk = tmp_path / "desktop_empty"
+    empty_desk.mkdir()
+    monkeypatch.setattr("shutil.which", lambda name: r"C:\Program Files\nodejs\npm.cmd" if name in ("npm.cmd", "npm") else None)
+    assert cli._resolve_electron_command(empty_desk) == [r"C:\Program Files\nodejs\npm.cmd", "start"]
+
+    # Windows executable stem classification
+    assert classify_surface("PowerShell", "WindowsTerminal") == ("terminal", True, False)
+    assert classify_surface("Administrator: PowerShell", "pwsh") == ("terminal", True, False)
+    assert classify_surface("Windows PowerShell", "powershell") == ("terminal", True, False)
+    assert classify_surface("Command Prompt", "cmd") == ("terminal", True, False)
+    assert classify_surface("ChatGPT - Google Chrome", "chrome") == ("chatgpt", False, False)
+    assert classify_surface("prompt4me - Antigravity", "Antigravity") == ("antigravity", False, False)

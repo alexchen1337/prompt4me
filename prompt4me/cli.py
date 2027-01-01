@@ -208,6 +208,29 @@ def _cmd_watch_antigravity(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_electron_command(desktop_dir: Path) -> list[str]:
+    import os
+    import shutil
+
+    if os.name == "nt":
+        electron_bin = desktop_dir / "node_modules" / "electron" / "dist" / "electron.exe"
+    elif sys.platform == "darwin":
+        electron_bin = desktop_dir / "node_modules" / "electron" / "dist" / "Electron.app" / "Contents" / "MacOS" / "Electron"
+    else:
+        electron_bin = desktop_dir / "node_modules" / "electron" / "dist" / "electron"
+
+    if electron_bin.exists():
+        return [str(electron_bin), str(desktop_dir)]
+
+    npm_bin = shutil.which("npm.cmd" if os.name == "nt" else "npm") or shutil.which("npm")
+    if npm_bin:
+        return [npm_bin, "start"]
+
+    raise FileNotFoundError(
+        "Could not find Electron binary or npm. Run: cd desktop && npm install && node node_modules/electron/install.js"
+    )
+
+
 def _cmd_desktop(args: argparse.Namespace) -> int:
     import os
     import subprocess
@@ -256,7 +279,8 @@ def _cmd_desktop(args: argparse.Namespace) -> int:
     pill_env = env.copy()
     pill_env["PROMPT4ME_DAEMON_URL"] = f"http://{host}:{port}"
     try:
-        pill_proc = subprocess.Popen(["npm", "start"], cwd=str(desktop_dir), env=pill_env)
+        electron_cmd = _resolve_electron_command(desktop_dir)
+        pill_proc = subprocess.Popen(electron_cmd, cwd=str(desktop_dir), env=pill_env)
         return pill_proc.wait()
     except KeyboardInterrupt:
         return 0

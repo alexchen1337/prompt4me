@@ -65,10 +65,19 @@ class LlamaServerEngine(InferenceEngine):
         return self._model
 
     def _build_env(self) -> dict[str, str]:
+        import sys
+
         env = os.environ.copy()
         bin_dir = str(self.settings.bin_dir)
-        existing = env.get("LD_LIBRARY_PATH", "")
-        env["LD_LIBRARY_PATH"] = f"{bin_dir}:{existing}" if existing else bin_dir
+        if os.name == "nt":
+            existing = env.get("PATH", "")
+            env["PATH"] = f"{bin_dir}{os.pathsep}{existing}" if existing else bin_dir
+        elif sys.platform == "darwin":
+            existing = env.get("DYLD_LIBRARY_PATH", "")
+            env["DYLD_LIBRARY_PATH"] = f"{bin_dir}:{existing}" if existing else bin_dir
+        else:
+            existing = env.get("LD_LIBRARY_PATH", "")
+            env["LD_LIBRARY_PATH"] = f"{bin_dir}:{existing}" if existing else bin_dir
         return env
 
     async def _spawn_model(self, spec: ModelSpec) -> None:
@@ -101,12 +110,15 @@ class LlamaServerEngine(InferenceEngine):
         if spec.disable_thinking:
             cmd.extend(["--reasoning", "off", "--reasoning-budget", "0"])
 
-        self._proc = subprocess.Popen(
-            cmd,
-            env=self._build_env(),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        popen_kwargs: dict = {
+            "env": self._build_env(),
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+        self._proc = subprocess.Popen(cmd, **popen_kwargs)
         self._model = spec
 
         if self._client is None:

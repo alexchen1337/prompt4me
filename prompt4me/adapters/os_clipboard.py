@@ -12,6 +12,46 @@ from typing import Awaitable, Callable
 _URL_ONLY_RE = re.compile(r"^https?://\S+$", re.IGNORECASE)
 
 
+def _read_windows_clipboard() -> str:
+    import ctypes
+
+    CF_UNICODETEXT = 13
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = ctypes.c_int
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = ctypes.c_int
+    user32.IsClipboardFormatAvailable.argtypes = [ctypes.c_uint]
+    user32.IsClipboardFormatAvailable.restype = ctypes.c_int
+    user32.GetClipboardData.argtypes = [ctypes.c_uint]
+    user32.GetClipboardData.restype = ctypes.c_void_p
+
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = ctypes.c_int
+
+    if not user32.OpenClipboard(None):
+        return ""
+    try:
+        if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
+            return ""
+        hdata = user32.GetClipboardData(CF_UNICODETEXT)
+        if not hdata:
+            return ""
+        ptr = kernel32.GlobalLock(hdata)
+        if not ptr:
+            return ""
+        try:
+            return ctypes.wstring_at(ptr)
+        finally:
+            kernel32.GlobalUnlock(hdata)
+    finally:
+        user32.CloseClipboard()
+
+
 def read_clipboard() -> str:
     sys_name = platform.system().lower()
     try:
@@ -28,14 +68,7 @@ def read_clipboard() -> str:
             proc = subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=1.2, check=False)
             return proc.stdout if proc.returncode == 0 else ""
         if sys_name == "windows":
-            proc = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"],
-                capture_output=True,
-                text=True,
-                timeout=1.5,
-                check=False,
-            )
-            return proc.stdout if proc.returncode == 0 else ""
+            return _read_windows_clipboard()
     except Exception:
         return ""
     return ""

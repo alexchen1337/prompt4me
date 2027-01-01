@@ -549,3 +549,41 @@ def test_cli_harvest_and_web_sync_commands(tmp_path):
     imp_data = json.loads(r_imp.stdout)
     assert imp_data["format_detected"] == "zip_claude_json"
     assert imp_data["new_pairs_added"] == 1
+
+
+def test_antigravity_cortex_step_envelopes():
+    from prompt4me.personalization.importers import _parse_antigravity_jsonl
+
+    raw = "\n".join(
+        json.dumps(x)
+        for x in [
+            {
+                "conversation_id": "ag-c1",
+                "type": "CORTEX_STEP_TYPE_USER_INPUT",
+                "userInput": {"userResponse": "Build a Windows pill launcher"},
+            },
+            {
+                "conversation_id": "ag-c1",
+                "step": {
+                    "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+                    "plannerResponse": {"response": "Added npm.cmd fallback and a PowerShell wrapper."},
+                },
+            },
+            {
+                "conversation_id": "ag-c1",
+                "type": "CORTEX_STEP_TYPE_USER_INPUT",
+                "userInput": {"items": [{"text": "skip powershell and use win32 ctypes directly"}]},
+            },
+            {"conversation_id": "ag-c2", "event": "user_turn", "prompt": "Add DLL search path on Windows"},
+            {"conversation_id": "ag-c2", "event": "model_turn", "response": "Prepended bin_dir to PATH before spawning llama-server.exe."},
+            {"conversation_id": "ag-c2", "event": "user_turn", "prompt": "suppress the console window too"},
+        ]
+    )
+    parsed = _parse_antigravity_jsonl(raw)
+    assert parsed.conversations_scanned == 2
+    assert parsed.opening_prompts_skipped == 2
+    followups = [p.user_followup for p in parsed.pairs]
+    assert followups == [
+        "skip powershell and use win32 ctypes directly",
+        "suppress the console window too",
+    ]

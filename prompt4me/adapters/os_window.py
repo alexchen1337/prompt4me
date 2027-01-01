@@ -61,7 +61,8 @@ class ActiveWindow:
 _TERMINAL_TOKENS = (
     "xterm", "kitty", "alacritty", "gnome-terminal", "konsole",
     "wezterm", "iterm", "warp", "foot", "tilix", "urxvt", "st-256color",
-    "terminal", "tmux", "powershell", "windowsterminal", "bash", "zsh",
+    "terminal", "tmux", "powershell", "pwsh", "windowsterminal", "conhost",
+    "mintty", "bash", "zsh",
 )
 
 
@@ -75,7 +76,10 @@ def classify_surface(title: str, app_class: str) -> tuple[SurfaceType, bool, boo
         return "generic", False, True
 
     # Check terminal app_class FIRST so usernames like "antigravity@devbox" in xterm classify as terminal!
-    if any(tok in c for tok in _TERMINAL_TOKENS) and not any(b in c for b in ("chrome", "chromium", "firefox", "electron", "code", "cursor")):
+    if (
+        c in ("cmd", "cmd.exe", "wt", "wt.exe")
+        or any(tok in c for tok in _TERMINAL_TOKENS)
+    ) and not any(b in c for b in ("chrome", "chromium", "firefox", "electron", "code", "cursor")):
         return "terminal", True, False
 
     if "antigravity" in blob and "prompt4me —" not in t:
@@ -85,7 +89,7 @@ def classify_surface(title: str, app_class: str) -> tuple[SurfaceType, bool, boo
     if "claude" in blob or "anthropic" in t:
         return "claude", False, False
 
-    if re.search(r"\b(xterm|alacritty|kitty|iterm2?|tmux|bash|zsh|terminal)\b", t):
+    if re.search(r"\b(xterm|alacritty|kitty|iterm2?|tmux|bash|zsh|terminal|powershell|pwsh)\b", t):
         if not any(b in c for b in ("chrome", "chromium", "firefox", "electron", "code", "cursor")):
             return "terminal", True, False
 
@@ -112,6 +116,68 @@ def _parse_wm_class(raw: str) -> str:
     if matches:
         return matches[-1]
     return ""
+
+
+def _get_windows_active_window() -> ActiveWindow | None:
+    import ctypes
+    from pathlib import Path
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+
+    user32.GetForegroundWindow.restype = ctypes.c_void_p
+    user32.GetWindowTextLengthW.argtypes = [ctypes.c_void_p]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+    user32.GetWindowThreadProcessId.restype = ctypes.c_ulong
+
+    kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.c_wchar_p,
+        ctypes.POINTER(ctypes.c_ulong),
+    ]
+    kernel32.QueryFullProcessImageNameW.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
+
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+
+    length = user32.GetWindowTextLengthW(hwnd)
+    buf = ctypes.create_unicode_buffer(max(1, length + 1))
+    user32.GetWindowTextW(hwnd, buf, len(buf))
+    title = buf.value.strip()
+
+    app_class = ""
+    pid = ctypes.c_ulong(0)
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if pid.value:
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        if hproc:
+            try:
+                size = ctypes.c_ulong(1024)
+                path_buf = ctypes.create_unicode_buffer(size.value)
+                if kernel32.QueryFullProcessImageNameW(hproc, 0, path_buf, ctypes.byref(size)):
+                    app_class = Path(path_buf.value).stem
+            finally:
+                kernel32.CloseHandle(hproc)
+
+    surface, is_term, is_self = classify_surface(title, app_class)
+    return ActiveWindow(
+        window_id=str(hwnd),
+        title=title,
+        app_class=app_class,
+        surface=surface,
+        is_terminal=is_term,
+        is_self=is_self,
+    )
 
 
 def get_active_window() -> ActiveWindow | None:
@@ -165,30 +231,9 @@ def get_active_window() -> ActiveWindow | None:
         )
 
     if sys_name == "windows":
-        ps = (
-            "Add-Type @'\n"
-            "using System; using System.Runtime.InteropServices; using System.Text;\n"
-            "public class WinInfo {\n"
-            "  [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow();\n"
-            "  [DllImport(\"user32.dll\", CharSet=CharSet.Auto)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder s, int n);\n"
-            "}\n'@; "
-            "$h=[WinInfo]::GetForegroundWindow(); "
-            "$sb=New-Object System.Text.StringBuilder 512; "
-            "[void][WinInfo]::GetWindowText($h,$sb,512); "
-            'Write-Output "$h|||$($sb.ToString())"'
-        )
-        out = _run_cmd(["powershell", "-NoProfile", "-Command", ps], timeout=2.0)
-        if not out or "|||" not in out:
+        try:
+            return _get_windows_active_window()
+        except Exception:
             return None
-        wid, title = out.split("|||", 1)
-        surface, is_term, is_self = classify_surface(title.strip(), "")
-        return ActiveWindow(
-            window_id=wid.strip(),
-            title=title.strip(),
-            app_class="",
-            surface=surface,
-            is_terminal=is_term,
-            is_self=is_self,
-        )
 
     return None
