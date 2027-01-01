@@ -149,14 +149,39 @@ def _cmd_harvest(args: argparse.Namespace) -> int:
 
     settings = load_settings()
     store = LocalStore(settings.db_path)
+    extra_dirs = [Path(d).expanduser() for d in (args.extra_dir or []) if d]
     result = store.harvest_machine(
         sources=args.sources or None,
         include_downloads=include_downloads,
+        extra_dirs=extra_dirs or None,
         profile_id=args.profile,
         create_new_profile=args.new_profile,
         new_profile_name=args.name,
         max_pairs=args.max_pairs,
     )
+    if args.ssh:
+        from .personalization import harvest_ssh_hosts
+
+        ssh_bundle = harvest_ssh_hosts(args.ssh)
+        ssh_res = store.import_extracted_pairs(
+            ssh_bundle.pairs,
+            format_detected="ssh_harvest",
+            conversations_scanned=ssh_bundle.total_conversations,
+            opening_prompts_skipped=ssh_bundle.total_opening_skipped,
+            source_tag="ssh",
+            profile_id=result["profile_id"],
+            max_pairs=args.max_pairs,
+        )
+        result["total_files_scanned"] += ssh_bundle.total_files_scanned
+        result["conversations_scanned"] += ssh_bundle.total_conversations
+        result["opening_prompts_skipped"] += ssh_bundle.total_opening_skipped
+        result["new_pairs_added"] += ssh_res["new_pairs_added"]
+        result["duplicates_skipped"] += ssh_res["duplicates_skipped"]
+        result["sources_report"].extend(ssh_bundle.sources_report)
+        result["total_examples"] = ssh_res["total_examples"]
+        result["updated_voice"] = ssh_res["updated_voice"]
+        result["errors"] = list(result.get("errors") or []) + ssh_bundle.errors[:20]
+
     payload = {**result, "updated_voice": result["updated_voice"].model_dump()}
     if args.json:
         print(json.dumps(payload, indent=2))
@@ -172,6 +197,8 @@ def _cmd_harvest(args: argparse.Namespace) -> int:
             if rep["files_found"] or rep["pairs_extracted"]:
                 print(f"  - {rep['label']:20s}: {rep['files_scanned']} file(s), {rep['pairs_extracted']} pair(s)")
         print(f"  Active profile: {result['profile_id']} ({result['total_examples']} total pairs)")
+        if result.get("errors"):
+            print(f"  Warnings ({len(result['errors'])}): " + "; ".join(result["errors"][:3]))
     return 0
 
 
@@ -223,6 +250,50 @@ def _cmd_web_sync(args: argparse.Namespace) -> int:
             print(f"[prompt4me] Copied {kind} to clipboard. Paste it into Claude.ai, ChatGPT, or Gemini.", file=sys.stderr)
             return 0
     print(output)
+    return 0
+
+
+def _cmd_protect_claude(args: argparse.Namespace) -> int:
+    from .personalization import protect_claude_code_history
+
+    res = protect_claude_code_history(days=args.days)
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(
+            f"[prompt4me] Updated {res['settings_path']}: cleanupPeriodDays={res['effective_cleanup_days']} "
+            f"(protected={res['protected']}). "
+            f"All-time history.jsonl prompts: {res['history_jsonl_prompts']}."
+        )
+    return 0
+
+
+def _cmd_bundle(args: argparse.Namespace) -> int:
+    from .personalization import LocalStore
+
+    settings = load_settings()
+    store = LocalStore(settings.db_path)
+    target = Path(args.file).expanduser()
+    if args.bundle_action == "export":
+        bundle = store.export_bundle(profile_id=args.profile)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(bundle, indent=2), encoding="utf-8")
+        print(f"[prompt4me] Exported {len(bundle['examples'])} follow-up pairs to {target}")
+        return 0
+    if not target.exists():
+        print(f"Bundle not found: {target}", file=sys.stderr)
+        return 1
+    data = json.loads(target.read_text(encoding="utf-8"))
+    res = store.import_bundle(
+        data,
+        profile_id=args.profile,
+        create_new_profile=args.new_profile,
+        new_profile_name=args.name,
+    )
+    print(
+        f"[prompt4me] Imported +{res['new_pairs_added']} new pairs ({res['duplicates_skipped']} dupes skipped) "
+        f"into profile {res['profile_id']} ({res['total_examples']} total)."
+    )
     return 0
 
 
@@ -471,24 +542,39 @@ def main(argv: list[str] | None = None) -> int:
     p_imp.add_argument("--name", default=None)
     p_imp.set_defaults(func=_cmd_import)
 
-    p_harv = sub.add_parser("harvest", help="Auto-discover & harvest prompt history from local agents and ~/Downloads.")
+    p_harv = sub.add_parser("harvest", help="Auto-discover & harvest prompt history from local agents, SSH hosts, and ~/Downloads.")
     p_harv.add_argument("--sources", nargs="*", default=None, help="Specific source IDs (e.g. claude_code codex cursor).")
     p_harv.add_argument("--dry-run", action="store_true", help="List discovered sources and file counts without importing.")
+    p_harv.add_argument("--extra-dir", action="append", default=[], help="Extra backup/synced folder to scan (repeatable).")
+    p_harv.add_argument("--ssh", action="append", default=[], help="Pull Claude Code/Codex/Gemini logs from remote SSH host (repeatable).")
     p_harv.add_argument("--profile", default=None)
     p_harv.add_argument("--new-profile", action="store_true")
     p_harv.add_argument("--name", default=None)
     p_harv.add_argument("--no-downloads", action="store_true")
-    p_harv.add_argument("--max-pairs", type=int, default=600)
+    p_harv.add_argument("--max-pairs", type=int, default=50_000)
     p_harv.add_argument("--json", action="store_true")
     p_harv.set_defaults(func=_cmd_harvest)
 
-    p_ws = sub.add_parser("web-sync", help="Generate zero-extension web chat extractor snippet or bookmarklet.")
+    p_ws = sub.add_parser("web-sync", help="Generate zero-extension all-time web chat extractor snippet or bookmarklet.")
     p_ws.add_argument("--copy", action="store_true", help="Copy output to OS clipboard.")
     p_ws.add_argument("--bookmarklet", action="store_true", help="Emit draggable javascript: bookmarklet URL.")
-    p_ws.add_argument("--max-conversations", type=int, default=30)
+    p_ws.add_argument("--max-conversations", type=int, default=0, help="0 = ALL-TIME unlimited history.")
     p_ws.add_argument("--host", default=None)
     p_ws.add_argument("--port", type=int, default=None)
     p_ws.set_defaults(func=_cmd_web_sync)
+
+    p_prot = sub.add_parser("protect-claude", help="Prevent Claude Code from auto-deleting ~/.claude/projects logs after 30 days.")
+    p_prot.add_argument("--days", type=int, default=99999, help="cleanupPeriodDays value to write (default: 99999).")
+    p_prot.add_argument("--json", action="store_true")
+    p_prot.set_defaults(func=_cmd_protect_claude)
+
+    p_bun = sub.add_parser("bundle", help="Export or merge portable .p4m.json history bundles across machines.")
+    p_bun.add_argument("bundle_action", choices=["export", "import"])
+    p_bun.add_argument("file")
+    p_bun.add_argument("--profile", default=None)
+    p_bun.add_argument("--new-profile", action="store_true")
+    p_bun.add_argument("--name", default=None)
+    p_bun.set_defaults(func=_cmd_bundle)
 
     p_pred = sub.add_parser("predict", help="Predict your next follow-up prompt via the local daemon.")
     p_pred.add_argument("text", nargs="?", default="")

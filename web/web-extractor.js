@@ -4,10 +4,11 @@
   const opts = Object.assign(
     {
       daemonUrl: "http://127.0.0.1:47821",
-      maxConversations: 30,
+      maxConversations: 0,
       scanSidebar: false,
       autoDownloadOnCsp: true,
-      paceMs: 180,
+      paceMs: 140,
+      batchSize: 15,
       forceCspFallback: false,
       syncToken: "",
     },
@@ -19,6 +20,18 @@
     const out = String(s || "").replace(/\s+/g, " ").trim();
     return out.length > maxLen ? out.slice(0, maxLen - 1).trimEnd() + "…" : out;
   };
+  const MAX_CONVS = Number(opts.maxConversations) > 0 ? Number(opts.maxConversations) : 0;
+  const BATCH_SIZE = Math.max(1, Number(opts.batchSize) || 15);
+  const DAEMON_BASE = String(opts.daemonUrl || "http://127.0.0.1:47821").replace(/\/+$/, "");
+
+  function syncHeaders(withJson) {
+    const h = {};
+    if (withJson) h["Content-Type"] = "application/json";
+    if (opts.syncToken) h["X-Prompt4Me-Sync-Token"] = String(opts.syncToken);
+    return h;
+  }
+
+  let stopRequested = false;
 
   function makeToast() {
     const old = document.getElementById("prompt4me-sync-toast-host");
@@ -32,7 +45,7 @@
     const style = document.createElement("style");
     style.textContent = `
       .card {
-        width: 340px; max-width: calc(100vw - 36px);
+        width: 352px; max-width: calc(100vw - 36px);
         background: ${dark ? "rgba(24,25,29,0.96)" : "rgba(255,255,255,0.96)"};
         color: ${dark ? "#f3f2ed" : "#161615"};
         border: 1px solid ${dark ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.10)"};
@@ -49,6 +62,8 @@
       .close { border: none; background: transparent; color: ${dark ? "#a1a1aa" : "#71717a"}; font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px; }
       .status { color: ${dark ? "#d4d4d8" : "#3f3f46"}; }
       .status.err { color: ${dark ? "#f87171" : "#b91c1c"}; }
+      .bar { height: 3px; border-radius: 99px; background: ${dark ? "rgba(255,255,255,0.10)" : "rgba(0,0,0,0.08)"}; overflow: hidden; }
+      .bar-fill { height: 100%; width: 0%; background: #059669; border-radius: 99px; transition: width 160ms ease; }
       .actions { display: flex; gap: 6px; flex-wrap: wrap; }
       .btn {
         border: 1px solid ${dark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.14)"};
@@ -69,22 +84,33 @@
     hdr.className = "hdr";
     const title = document.createElement("div");
     title.className = "title";
-    title.innerHTML = '<span class="dot"></span><span>prompt4me Sync</span>';
+    title.innerHTML = '<span class="dot"></span><span>prompt4me All-Time Sync</span>';
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "close";
     closeBtn.textContent = "×";
-    closeBtn.onclick = () => host.remove();
+    closeBtn.onclick = () => {
+      stopRequested = true;
+      host.remove();
+    };
     hdr.append(title, closeBtn);
 
     const status = document.createElement("div");
     status.className = "status";
-    status.textContent = "Scanning chat history…";
+    status.textContent = "Preparing all-time scan…";
+
+    const bar = document.createElement("div");
+    bar.className = "bar";
+    bar.style.display = "none";
+    const barFill = document.createElement("div");
+    barFill.className = "bar-fill";
+    bar.appendChild(barFill);
+
     const actions = document.createElement("div");
     actions.className = "actions";
     actions.style.display = "none";
 
-    card.append(hdr, status, actions);
+    card.append(hdr, status, bar, actions);
     shadow.append(style, card);
     document.body.appendChild(host);
 
@@ -93,6 +119,15 @@
       setStatus(msg, isError) {
         status.textContent = msg;
         status.className = isError ? "status err" : "status";
+      },
+      setProgress(done, total) {
+        if (!total || total <= 0) {
+          bar.style.display = "none";
+          return;
+        }
+        bar.style.display = "block";
+        const pct = Math.max(2, Math.min(100, Math.round((done / total) * 100)));
+        barFill.style.width = pct + "%";
       },
       setActions(items) {
         actions.innerHTML = "";
@@ -116,6 +151,53 @@
         }, delayMs);
       },
     };
+  }
+
+  async function fetchWithRetry(url, init, maxRetries = 4) {
+    let attempt = 0;
+    while (true) {
+      let resp;
+      try {
+        resp = await fetch(url, init);
+      } catch (err) {
+        if (attempt >= maxRetries || stopRequested) throw err;
+        attempt += 1;
+        await SLEEP(Math.min(6000, 400 * Math.pow(2, attempt)));
+        continue;
+      }
+      if ((resp.status === 429 || resp.status === 502 || resp.status === 503 || resp.status === 504) && attempt < maxRetries && !stopRequested) {
+        const retryAfterRaw = resp.headers && resp.headers.get ? resp.headers.get("retry-after") : null;
+        let waitMs = Math.min(8000, 500 * Math.pow(2, attempt));
+        if (retryAfterRaw) {
+          const secs = Number(retryAfterRaw);
+          if (Number.isFinite(secs) && secs >= 0) waitMs = Math.min(10000, secs * 1000 + 100);
+        }
+        attempt += 1;
+        await SLEEP(waitMs);
+        continue;
+      }
+      return resp;
+    }
+  }
+
+  async function fetchSyncedIds(source) {
+    if (opts.forceCspFallback) return new Set();
+    try {
+      const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ac ? setTimeout(() => ac.abort(), 2500) : null;
+      const url = DAEMON_BASE + "/api/v1/harvest/synced-ids?source=" + encodeURIComponent(source);
+      const resp = await fetch(url, {
+        method: "GET",
+        headers: syncHeaders(false),
+        signal: ac ? ac.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
+      if (resp.ok) {
+        const data = await resp.json();
+        return new Set(Array.isArray(data.ids) ? data.ids.map(String) : []);
+      }
+    } catch (_) {}
+    return new Set();
   }
 
   function dedupeConsecutive(messages) {
@@ -182,63 +264,196 @@
     return clean.length >= 2 ? [{ id: "claude-dom", messages: clean }] : extractGenericDom();
   }
 
-  async function extractClaude(toast) {
-    const conversations = [];
+  function parseClaudeMessagesArray(rawList) {
+    const messages = [];
+    if (!Array.isArray(rawList)) return messages;
+    for (const m of rawList) {
+      if (!m) continue;
+      const sender = String(m.sender || m.role || (m.message && m.message.role) || "").toLowerCase();
+      const role = sender === "human" || sender === "user" ? "user" : sender === "assistant" || sender === "agent" ? "assistant" : "";
+      if (!role) continue;
+      let text = "";
+      const contentSrc = m.content !== undefined ? m.content : (m.message && m.message.content);
+      if (Array.isArray(contentSrc)) {
+        text = contentSrc
+          .filter((b) => b && (b.type === "text" || typeof b === "string"))
+          .map((b) => (typeof b === "string" ? b : b.text || ""))
+          .join(" ");
+      } else if (typeof contentSrc === "string") {
+        text = contentSrc;
+      }
+      if (!text && typeof m.text === "string") text = m.text;
+      const cleaned = CLEAN(text);
+      if (cleaned) messages.push({ role, content: cleaned });
+    }
+    return dedupeConsecutive(messages);
+  }
+
+  async function extractClaude(toast, syncedIds, pushConversation) {
+    let totalFound = 0;
+    let skippedExisting = 0;
+    const seenIds = new Set();
+
     try {
       toast.setStatus("Reading Claude organizations…");
-      const orgResp = await fetch("/api/organizations", { credentials: "include" });
+      const orgResp = await fetchWithRetry("/api/organizations", { credentials: "include" });
       if (orgResp.ok) {
         const orgs = await orgResp.json();
-        const orgList = Array.isArray(orgs) ? orgs : [];
-        const chatOrg = orgList.find((o) => o && o.uuid && Array.isArray(o.capabilities) && o.capabilities.includes("chat")) || orgList[0];
-        if (chatOrg && chatOrg.uuid) {
-          const orgId = chatOrg.uuid;
-          const listResp = await fetch(
-            "/api/organizations/" + encodeURIComponent(orgId) + "/chat_conversations?limit=" + encodeURIComponent(String(opts.maxConversations)),
-            { credentials: "include" }
-          );
-          if (listResp.ok) {
-            const list = await listResp.json();
-            const items = Array.isArray(list) ? list.slice(0, opts.maxConversations) : [];
-            for (let i = 0; i < items.length; i += 1) {
-              const item = items[i];
-              if (!item || !item.uuid) continue;
-              toast.setStatus("Fetching Claude chat " + (i + 1) + "/" + items.length + "…");
-              const detailResp = await fetch(
-                "/api/organizations/" + encodeURIComponent(orgId) + "/chat_conversations/" + encodeURIComponent(item.uuid),
-                { credentials: "include" }
-              );
-              if (detailResp.ok) {
-                const detail = await detailResp.json();
-                const chatMsgs = Array.isArray(detail.chat_messages) ? detail.chat_messages : [];
-                const messages = [];
-                for (const m of chatMsgs) {
-                  if (!m) continue;
-                  const sender = String(m.sender || m.role || "").toLowerCase();
-                  const role = sender === "human" || sender === "user" ? "user" : sender === "assistant" ? "assistant" : "";
-                  if (!role) continue;
-                  let text = "";
-                  if (Array.isArray(m.content)) {
-                    text = m.content.filter((b) => b && b.type === "text" && typeof b.text === "string").map((b) => b.text).join(" ");
-                  }
-                  if (!text && typeof m.text === "string") text = m.text;
-                  const cleaned = CLEAN(text);
-                  if (cleaned) messages.push({ role, content: cleaned });
-                }
-                const cleanMsgs = dedupeConsecutive(messages);
-                if (cleanMsgs.length >= 2) {
-                  conversations.push({ id: item.uuid, title: item.name || "", messages: cleanMsgs });
-                }
+        const orgList = (Array.isArray(orgs) ? orgs : []).filter((o) => o && o.uuid);
+        const targetOrgs = orgList.filter(
+          (o) => !Array.isArray(o.capabilities) || o.capabilities.includes("chat") || o.capabilities.includes("code") || orgList.length === 1
+        );
+        const activeOrgs = targetOrgs.length ? targetOrgs : orgList;
+
+        for (let oi = 0; oi < activeOrgs.length && !stopRequested; oi += 1) {
+          const orgId = activeOrgs[oi].uuid;
+          const allItems = [];
+          const pageLimit = 100;
+          let offset = 0;
+          let keepPaging = true;
+
+          while (keepPaging && !stopRequested) {
+            toast.setStatus("Listing Claude chats (org " + (oi + 1) + "/" + activeOrgs.length + ", offset " + offset + ")…");
+            const listUrl =
+              "/api/organizations/" + encodeURIComponent(orgId) +
+              "/chat_conversations?limit=" + pageLimit + "&offset=" + offset;
+            const listResp = await fetchWithRetry(listUrl, { credentials: "include" });
+            if (!listResp.ok) break;
+            const pageData = await listResp.json();
+            const items = Array.isArray(pageData) ? pageData : (Array.isArray(pageData && pageData.conversations) ? pageData.conversations : []);
+            if (!items.length) break;
+            let newInPage = 0;
+            for (const item of items) {
+              const cid = item && item.uuid ? String(item.uuid) : "";
+              if (!cid || seenIds.has(cid)) continue;
+              seenIds.add(cid);
+              allItems.push(item);
+              newInPage += 1;
+              if (MAX_CONVS > 0 && allItems.length >= MAX_CONVS) {
+                keepPaging = false;
+                break;
               }
-              if (opts.paceMs > 0 && i < items.length - 1) await SLEEP(opts.paceMs);
+            }
+            if (!newInPage || items.length < pageLimit) break;
+            offset += items.length;
+            if (opts.paceMs > 0) await SLEEP(opts.paceMs);
+          }
+
+          for (let i = 0; i < allItems.length && !stopRequested; i += 1) {
+            const item = allItems[i];
+            const cid = String(item.uuid);
+            if (syncedIds.has(cid)) {
+              skippedExisting += 1;
+              continue;
+            }
+            toast.setProgress(i + 1, allItems.length);
+            toast.setStatus("Syncing Claude " + (i + 1) + "/" + allItems.length + (skippedExisting ? " (" + skippedExisting + " cached)" : "") + "…");
+            const detailUrl =
+              "/api/organizations/" + encodeURIComponent(orgId) +
+              "/chat_conversations/" + encodeURIComponent(cid) +
+              "?tree=True&rendering_mode=messages&render_all_tools=true";
+            const detailResp = await fetchWithRetry(detailUrl, { credentials: "include" });
+            if (detailResp.ok) {
+              const detail = await detailResp.json();
+              const cleanMsgs = parseClaudeMessagesArray(detail.chat_messages || detail.messages || []);
+              if (cleanMsgs.length >= 2) {
+                totalFound += 1;
+                await pushConversation({ id: cid, title: item.name || "", messages: cleanMsgs });
+              }
+            }
+            if (opts.paceMs > 0 && i < allItems.length - 1) await SLEEP(opts.paceMs);
+          }
+
+          if (!stopRequested) {
+            const codeEndpoints = [
+              "/api/organizations/" + encodeURIComponent(orgId) + "/code_sessions?limit=100",
+              "/api/organizations/" + encodeURIComponent(orgId) + "/claude_code/sessions?limit=100",
+              "/api/organizations/" + encodeURIComponent(orgId) + "/sessions?limit=100",
+            ];
+            for (const ep of codeEndpoints) {
+              if (stopRequested) break;
+              try {
+                const cResp = await fetchWithRetry(ep, { credentials: "include" }, 1);
+                if (!cResp.ok) continue;
+                const cData = await cResp.json();
+                const sessions = Array.isArray(cData) ? cData : (Array.isArray(cData && (cData.data || cData.sessions || cData.items)) ? (cData.data || cData.sessions || cData.items) : []);
+                for (let si = 0; si < sessions.length && !stopRequested; si += 1) {
+                  const sess = sessions[si];
+                  const sid = sess && (sess.id || sess.uuid) ? String(sess.id || sess.uuid) : "";
+                  if (!sid || seenIds.has("code:" + sid) || syncedIds.has("code:" + sid)) {
+                    if (syncedIds.has("code:" + sid)) skippedExisting += 1;
+                    continue;
+                  }
+                  seenIds.add("code:" + sid);
+                  const inlineMsgs = parseClaudeMessagesArray(sess.messages || sess.chat_messages || sess.events || []);
+                  if (inlineMsgs.length >= 2) {
+                    totalFound += 1;
+                    await pushConversation({ id: "code:" + sid, title: sess.title || sess.name || "Claude Code Cloud", messages: inlineMsgs });
+                    continue;
+                  }
+                  const detailEp = ep.split("?")[0] + "/" + encodeURIComponent(sid);
+                  try {
+                    const sdResp = await fetchWithRetry(detailEp, { credentials: "include" }, 1);
+                    if (sdResp.ok) {
+                      const sd = await sdResp.json();
+                      const msgs = parseClaudeMessagesArray(sd.messages || sd.chat_messages || sd.events || []);
+                      if (msgs.length >= 2) {
+                        totalFound += 1;
+                        await pushConversation({ id: "code:" + sid, title: sd.title || sd.name || "Claude Code Cloud", messages: msgs });
+                      }
+                    }
+                  } catch (_) {}
+                }
+              } catch (_) {}
             }
           }
         }
       }
     } catch (_) {}
-    if (conversations.length > 0) return conversations;
-    toast.setStatus("Falling back to live Claude DOM…");
-    return extractClaudeDom();
+
+    if (!stopRequested) {
+      try {
+        const v1Resp = await fetchWithRetry("/v1/sessions", { credentials: "include" }, 1);
+        if (v1Resp.ok) {
+          const v1Data = await v1Resp.json();
+          const v1List = Array.isArray(v1Data) ? v1Data : (Array.isArray(v1Data && v1Data.data) ? v1Data.data : []);
+          for (const sess of v1List) {
+            if (stopRequested) break;
+            const sid = sess && sess.id ? String(sess.id) : "";
+            if (!sid || seenIds.has("v1:" + sid) || syncedIds.has("v1:" + sid)) {
+              if (syncedIds.has("v1:" + sid)) skippedExisting += 1;
+              continue;
+            }
+            seenIds.add("v1:" + sid);
+            let msgs = parseClaudeMessagesArray(sess.messages || sess.events || []);
+            if (msgs.length < 2) {
+              try {
+                const evResp = await fetchWithRetry("/v1/sessions/" + encodeURIComponent(sid) + "/events", { credentials: "include" }, 1);
+                if (evResp.ok) {
+                  const evData = await evResp.json();
+                  const evArr = Array.isArray(evData) ? evData : (Array.isArray(evData && (evData.data || evData.events)) ? (evData.data || evData.events) : []);
+                  msgs = parseClaudeMessagesArray(evArr);
+                }
+              } catch (_) {}
+            }
+            if (msgs.length >= 2) {
+              totalFound += 1;
+              await pushConversation({ id: "v1:" + sid, title: sess.title || "Claude Code Cloud", messages: msgs });
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (totalFound === 0 && skippedExisting === 0 && !stopRequested) {
+      toast.setStatus("Falling back to live Claude DOM…");
+      const domConvs = extractClaudeDom();
+      for (const c of domConvs) {
+        totalFound += 1;
+        await pushConversation(c);
+      }
+    }
+    return { totalFound, skippedExisting };
   }
 
   function linearizeChatGPTMapping(mapping, currentNode) {
@@ -286,45 +501,154 @@
     return dedupeConsecutive(messages);
   }
 
-  async function extractChatGPT(toast) {
-    const conversations = [];
+  async function extractChatGPT(toast, syncedIds, pushConversation) {
+    let totalFound = 0;
+    let skippedExisting = 0;
+    const seenIds = new Set();
+
     try {
       toast.setStatus("Reading ChatGPT session…");
-      const sessResp = await fetch("/api/auth/session", { credentials: "include" });
+      const sessResp = await fetchWithRetry("/api/auth/session", { credentials: "include" });
       if (sessResp.ok) {
         const sess = await sessResp.json();
         const token = sess && sess.accessToken ? String(sess.accessToken) : "";
         const headers = token ? { Authorization: "Bearer " + token } : {};
-        const listResp = await fetch(
-          "/backend-api/conversations?offset=0&limit=" + encodeURIComponent(String(opts.maxConversations)),
-          { credentials: "include", headers }
-        );
-        if (listResp.ok) {
-          const data = await listResp.json();
-          const items = Array.isArray(data.items) ? data.items.slice(0, opts.maxConversations) : [];
-          for (let i = 0; i < items.length; i += 1) {
-            const item = items[i];
-            if (!item || !item.id) continue;
-            toast.setStatus("Fetching ChatGPT chat " + (i + 1) + "/" + items.length + "…");
-            const detailResp = await fetch(
-              "/backend-api/conversation/" + encodeURIComponent(item.id),
-              { credentials: "include", headers }
-            );
-            if (detailResp.ok) {
-              const detail = await detailResp.json();
-              const messages = linearizeChatGPTMapping(detail.mapping, detail.current_node);
-              if (messages.length >= 2) {
-                conversations.push({ id: item.id, title: item.title || "", messages });
+        const allItems = [];
+        const pageLimit = 100;
+
+        for (const archivedFlag of [false, true]) {
+          if (stopRequested) break;
+          let offset = 0;
+          let keepPaging = true;
+          while (keepPaging && !stopRequested) {
+            const label = archivedFlag ? "archived" : "active";
+            toast.setStatus("Listing ChatGPT " + label + " chats (offset " + offset + ")…");
+            const qs = "?offset=" + offset + "&limit=" + pageLimit + "&order=updated" + (archivedFlag ? "&is_archived=true" : "");
+            const listResp = await fetchWithRetry("/backend-api/conversations" + qs, { credentials: "include", headers });
+            if (!listResp.ok) break;
+            const data = await listResp.json();
+            const items = Array.isArray(data.items) ? data.items : [];
+            if (!items.length) break;
+            let newInPage = 0;
+            for (const item of items) {
+              const cid = item && item.id ? String(item.id) : "";
+              if (!cid || seenIds.has(cid)) continue;
+              seenIds.add(cid);
+              allItems.push(item);
+              newInPage += 1;
+              if (MAX_CONVS > 0 && allItems.length >= MAX_CONVS) {
+                keepPaging = false;
+                break;
               }
             }
-            if (opts.paceMs > 0 && i < items.length - 1) await SLEEP(opts.paceMs);
+            const totalReported = typeof data.total === "number" ? data.total : 0;
+            if (!newInPage || items.length < pageLimit || (totalReported > 0 && offset + items.length >= totalReported)) break;
+            offset += items.length;
+            if (opts.paceMs > 0) await SLEEP(opts.paceMs);
           }
+          if (MAX_CONVS > 0 && allItems.length >= MAX_CONVS) break;
+        }
+
+        for (let i = 0; i < allItems.length && !stopRequested; i += 1) {
+          const item = allItems[i];
+          const cid = String(item.id);
+          if (syncedIds.has(cid)) {
+            skippedExisting += 1;
+            continue;
+          }
+          toast.setProgress(i + 1, allItems.length);
+          toast.setStatus("Syncing ChatGPT " + (i + 1) + "/" + allItems.length + (skippedExisting ? " (" + skippedExisting + " cached)" : "") + "…");
+          const detailResp = await fetchWithRetry(
+            "/backend-api/conversation/" + encodeURIComponent(cid),
+            { credentials: "include", headers }
+          );
+          if (detailResp.ok) {
+            const detail = await detailResp.json();
+            const messages = linearizeChatGPTMapping(detail.mapping, detail.current_node);
+            if (messages.length >= 2) {
+              totalFound += 1;
+              await pushConversation({ id: cid, title: item.title || "", messages });
+            }
+          }
+          if (opts.paceMs > 0 && i < allItems.length - 1) await SLEEP(opts.paceMs);
+        }
+
+        if (!stopRequested) {
+          try {
+            const gzResp = await fetchWithRetry("/backend-api/gizmos/snorlax/sidebar", { credentials: "include", headers }, 1);
+            if (gzResp.ok) {
+              const gzData = await gzResp.json();
+              const gzItems = Array.isArray(gzData && gzData.items) ? gzData.items : [];
+              for (const entry of gzItems) {
+                if (stopRequested) break;
+                const gid = (entry && entry.gizmo && entry.gizmo.gizmo && entry.gizmo.gizmo.id) || (entry && entry.gizmo && entry.gizmo.id) || (entry && entry.id) || "";
+                if (!gid) continue;
+                try {
+                  const gcResp = await fetchWithRetry("/backend-api/gizmos/" + encodeURIComponent(String(gid)) + "/conversations", { credentials: "include", headers }, 1);
+                  if (!gcResp.ok) continue;
+                  const gcData = await gcResp.json();
+                  const gcList = Array.isArray(gcData && gcData.items) ? gcData.items : [];
+                  for (const item of gcList) {
+                    if (stopRequested) break;
+                    const cid = item && item.id ? String(item.id) : "";
+                    if (!cid || seenIds.has(cid)) continue;
+                    seenIds.add(cid);
+                    if (syncedIds.has(cid)) {
+                      skippedExisting += 1;
+                      continue;
+                    }
+                    const dResp = await fetchWithRetry("/backend-api/conversation/" + encodeURIComponent(cid), { credentials: "include", headers }, 1);
+                    if (dResp.ok) {
+                      const d = await dResp.json();
+                      const msgs = linearizeChatGPTMapping(d.mapping, d.current_node);
+                      if (msgs.length >= 2) {
+                        totalFound += 1;
+                        await pushConversation({ id: cid, title: item.title || "ChatGPT Project", messages: msgs });
+                      }
+                    }
+                  }
+                } catch (_) {}
+              }
+            }
+          } catch (_) {}
+        }
+
+        if (!stopRequested) {
+          try {
+            const whResp = await fetchWithRetry("/backend-api/wham/tasks/list", { credentials: "include", headers }, 1);
+            if (whResp.ok) {
+              const whData = await whResp.json();
+              const tasks = Array.isArray(whData) ? whData : (Array.isArray(whData && (whData.items || whData.tasks)) ? (whData.items || whData.tasks) : []);
+              for (const task of tasks) {
+                if (stopRequested) break;
+                const tid = task && task.id ? String(task.id) : "";
+                if (!tid || seenIds.has("codex:" + tid) || syncedIds.has("codex:" + tid)) {
+                  if (syncedIds.has("codex:" + tid)) skippedExisting += 1;
+                  continue;
+                }
+                seenIds.add("codex:" + tid);
+                const rawTurns = task.messages || task.turns || [];
+                const msgs = parseClaudeMessagesArray(rawTurns);
+                if (msgs.length >= 2) {
+                  totalFound += 1;
+                  await pushConversation({ id: "codex:" + tid, title: task.title || "Codex Cloud", messages: msgs });
+                }
+              }
+            }
+          } catch (_) {}
         }
       }
     } catch (_) {}
-    if (conversations.length > 0) return conversations;
-    toast.setStatus("Falling back to live ChatGPT DOM…");
-    return extractGenericDom();
+
+    if (totalFound === 0 && skippedExisting === 0 && !stopRequested) {
+      toast.setStatus("Falling back to live ChatGPT DOM…");
+      const domConvs = extractGenericDom();
+      for (const c of domConvs) {
+        totalFound += 1;
+        await pushConversation(c);
+      }
+    }
+    return { totalFound, skippedExisting };
   }
 
   function extractGeminiActiveDom() {
@@ -347,47 +671,48 @@
     return extractGenericDom();
   }
 
-  async function extractGemini(toast) {
+  async function extractGemini(toast, pushConversation) {
     const seenKeys = new Set();
-    const conversations = [];
-    const pushConvs = (convs) => {
+    let totalFound = 0;
+    const emit = async (convs) => {
       for (const c of convs) {
         const key = c.messages.map((m) => m.role + ":" + m.content.slice(0, 40)).join("|");
         if (c.messages.length >= 2 && !seenKeys.has(key)) {
           seenKeys.add(key);
-          conversations.push(c);
+          totalFound += 1;
+          await pushConversation(c);
         }
       }
     };
 
     toast.setStatus("Reading active Gemini conversation…");
-    pushConvs(extractGeminiActiveDom());
+    await emit(extractGeminiActiveDom());
 
-    if (opts.scanSidebar) {
-      const links = Array.from(document.querySelectorAll('a[href*="/app/"], [data-test-id="conversation"]'))
-        .filter((el) => {
-          const href = String(el.getAttribute("href") || "");
-          const txt = String(el.textContent || "").trim().toLowerCase();
-          return !txt.includes("new chat") && (!href || /\/app\/[a-z0-9]{6,}/i.test(href));
-        })
-        .slice(0, opts.maxConversations);
-      for (let i = 0; i < links.length; i += 1) {
+    if (opts.scanSidebar && !stopRequested) {
+      const allLinks = Array.from(document.querySelectorAll('a[href*="/app/"], [data-test-id="conversation"]')).filter((el) => {
+        const href = String(el.getAttribute("href") || "");
+        const txt = String(el.textContent || "").trim().toLowerCase();
+        return !txt.includes("new chat") && (!href || /\/app\/[a-z0-9]{6,}/i.test(href));
+      });
+      const links = MAX_CONVS > 0 ? allLinks.slice(0, MAX_CONVS) : allLinks;
+      for (let i = 0; i < links.length && !stopRequested; i += 1) {
         const prevSig = (document.querySelector("user-query, model-response")?.textContent || "").slice(0, 60);
         try {
           links[i].click();
         } catch (_) {
           continue;
         }
+        toast.setProgress(i + 1, links.length);
         toast.setStatus("Scanning Gemini chat " + (i + 1) + "/" + links.length + "…");
-        for (let w = 0; w < 8; w += 1) {
+        for (let w = 0; w < 8 && !stopRequested; w += 1) {
           await SLEEP(220);
           const nextSig = (document.querySelector("user-query, model-response")?.textContent || "").slice(0, 60);
           if (nextSig && nextSig !== prevSig) break;
         }
-        pushConvs(extractGeminiActiveDom());
+        await emit(extractGeminiActiveDom());
       }
     }
-    return conversations;
+    return { totalFound, skippedExisting: 0 };
   }
 
   function extractDeepSeekDom() {
@@ -468,36 +793,139 @@
   }
 
   const toast = makeToast();
+  toast.setActions([
+    {
+      label: "Stop & Save",
+      onClick: () => {
+        stopRequested = true;
+        toast.setStatus("Stopping and saving collected chats…");
+      },
+    },
+  ]);
+
   const host = String(location.hostname || "").toLowerCase();
   let source = "generic_web";
-  let conversations = [];
+  if (host.includes("claude.ai")) source = "claude_web";
+  else if (host.includes("chatgpt.com") || host.includes("chat.openai.com")) source = "chatgpt_web";
+  else if (host.includes("gemini.google.com")) source = "gemini_web";
+  else if (host.includes("deepseek.com")) source = "deepseek_web";
+  else if (host.includes("perplexity.ai")) source = "perplexity_web";
+  else if (host.includes("grok.com")) source = "grok_web";
 
-  if (host.includes("claude.ai")) {
-    source = "claude_web";
-    conversations = await extractClaude(toast);
-  } else if (host.includes("chatgpt.com") || host.includes("chat.openai.com")) {
-    source = "chatgpt_web";
-    conversations = await extractChatGPT(toast);
-  } else if (host.includes("gemini.google.com")) {
-    source = "gemini_web";
-    conversations = await extractGemini(toast);
-  } else if (host.includes("deepseek.com")) {
-    source = "deepseek_web";
-    conversations = extractDeepSeekDom();
-  } else if (host.includes("perplexity.ai")) {
-    source = "perplexity_web";
-    conversations = extractPerplexityDom();
-  } else if (host.includes("grok.com")) {
-    source = "grok_web";
-    conversations = extractGrokDom();
-  } else {
-    source = "generic_web";
-    toast.setStatus("Scanning page DOM for chat turns…");
-    conversations = extractGenericDom();
+  const syncedIds = await fetchSyncedIds(source);
+  const allCollected = [];
+  const pendingBatch = [];
+  const fallbackBuffer = [];
+  let directDisabled = Boolean(opts.forceCspFallback);
+  let failReason = directDisabled ? "csp_or_lna" : "";
+  let batchesFlushed = 0;
+  let totalAddedPairs = 0;
+  let totalScannedChats = 0;
+  let lastResult = null;
+
+  async function flushBatch() {
+    if (!pendingBatch.length) return;
+    const chunk = pendingBatch.splice(0, pendingBatch.length);
+    if (directDisabled) {
+      fallbackBuffer.push(...chunk);
+      return;
+    }
+    const batchPayload = {
+      schema: "prompt4me-web-sync-v1",
+      source,
+      host,
+      extracted_at: new Date().toISOString(),
+      conversations: chunk,
+    };
+    try {
+      const ingestUrl = DAEMON_BASE + "/api/v1/harvest/web-ingest";
+      const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ac ? setTimeout(() => ac.abort(), 6000) : null;
+      const resp = await fetch(ingestUrl, {
+        method: "POST",
+        headers: syncHeaders(true),
+        body: JSON.stringify(batchPayload),
+        signal: ac ? ac.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
+      if (resp.ok) {
+        const result = await resp.json();
+        lastResult = result;
+        batchesFlushed += 1;
+        totalAddedPairs += Number(result.new_pairs_added ?? result.secondary_pairs_extracted ?? 0);
+        totalScannedChats += Number(result.conversations_scanned ?? chunk.length);
+        return;
+      }
+      failReason = "http_" + resp.status;
+      directDisabled = true;
+      fallbackBuffer.push(...chunk);
+    } catch (_) {
+      failReason = "csp_or_offline";
+      directDisabled = true;
+      fallbackBuffer.push(...chunk);
+    }
   }
 
-  if (!conversations.length) {
+  async function pushConversation(conv) {
+    if (!conv || !Array.isArray(conv.messages) || conv.messages.length < 2) return;
+    allCollected.push(conv);
+    pendingBatch.push(conv);
+    if (pendingBatch.length >= BATCH_SIZE) {
+      await flushBatch();
+    }
+  }
+
+  let stats = { totalFound: 0, skippedExisting: 0 };
+  if (source === "claude_web") {
+    stats = await extractClaude(toast, syncedIds, pushConversation);
+  } else if (source === "chatgpt_web") {
+    stats = await extractChatGPT(toast, syncedIds, pushConversation);
+  } else if (source === "gemini_web") {
+    stats = await extractGemini(toast, pushConversation);
+  } else if (source === "deepseek_web") {
+    for (const c of extractDeepSeekDom()) {
+      stats.totalFound += 1;
+      await pushConversation(c);
+    }
+  } else if (source === "perplexity_web") {
+    for (const c of extractPerplexityDom()) {
+      stats.totalFound += 1;
+      await pushConversation(c);
+    }
+  } else if (source === "grok_web") {
+    for (const c of extractGrokDom()) {
+      stats.totalFound += 1;
+      await pushConversation(c);
+    }
+  } else {
+    toast.setStatus("Scanning page DOM for chat turns…");
+    for (const c of extractGenericDom()) {
+      stats.totalFound += 1;
+      await pushConversation(c);
+    }
+  }
+
+  await flushBatch();
+
+  if (!allCollected.length && stats.skippedExisting > 0) {
+    toast.setStatus("All " + stats.skippedExisting + " chat(s) are already synced in prompt4me.");
+    toast.setActions([]);
+    toast.setProgress(1, 1);
+    window.__PROMPT4ME_LAST_SYNC__ = {
+      ok: true,
+      mode: "up_to_date",
+      source,
+      skippedExisting: stats.skippedExisting,
+      batchesFlushed: 0,
+      stopped: stopRequested,
+    };
+    toast.autoClose(5000);
+    return;
+  }
+
+  if (!allCollected.length) {
     toast.setStatus("No chat turns found on this page yet. Open a conversation and run again.", true);
+    toast.setActions([]);
     window.__PROMPT4ME_LAST_SYNC__ = { ok: false, error: "no_conversations", source };
     return;
   }
@@ -507,38 +935,29 @@
     source,
     host,
     extracted_at: new Date().toISOString(),
-    conversations,
+    conversations: fallbackBuffer.length ? fallbackBuffer : allCollected,
   };
 
-  let failReason = "csp_or_lna";
-  if (!opts.forceCspFallback) {
-    try {
-      toast.setStatus("Sending " + conversations.length + " chat(s) to local prompt4me…");
-      const ingestUrl = String(opts.daemonUrl).replace(/\/+$/, "") + "/api/v1/harvest/web-ingest";
-      const headers = { "Content-Type": "application/json" };
-      if (opts.syncToken) headers["X-Prompt4Me-Sync-Token"] = String(opts.syncToken);
-      const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
-      const timer = ac ? setTimeout(() => ac.abort(), 4000) : null;
-      const resp = await fetch(ingestUrl, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(payload),
-        signal: ac ? ac.signal : undefined,
-      });
-      if (timer) clearTimeout(timer);
-      if (resp.ok) {
-        const result = await resp.json();
-        const added = result.new_pairs_added ?? result.secondary_pairs_extracted ?? 0;
-        const scanned = result.conversations_scanned ?? conversations.length;
-        toast.setStatus("Synced +" + added + " follow-ups (" + scanned + " chats) into prompt4me.");
-        window.__PROMPT4ME_LAST_SYNC__ = { ok: true, mode: "direct_post", result, payload };
-        toast.autoClose(6000);
-        return;
-      }
-      failReason = "http_" + resp.status;
-    } catch (_) {
-      failReason = "csp_or_offline";
-    }
+  if (!directDisabled && batchesFlushed > 0 && !fallbackBuffer.length) {
+    const suffix = stats.skippedExisting ? " · " + stats.skippedExisting + " already synced" : "";
+    const stoppedNote = stopRequested ? " (stopped & saved)" : "";
+    toast.setProgress(1, 1);
+    toast.setActions([]);
+    toast.setStatus("Synced +" + totalAddedPairs + " follow-ups (" + totalScannedChats + " chats)" + suffix + stoppedNote + ".");
+    window.__PROMPT4ME_LAST_SYNC__ = {
+      ok: true,
+      mode: "direct_post",
+      result: Object.assign({}, lastResult || {}, {
+        new_pairs_added: totalAddedPairs,
+        conversations_scanned: totalScannedChats,
+      }),
+      payload,
+      batchesFlushed,
+      skippedExisting: stats.skippedExisting,
+      stopped: stopRequested,
+    };
+    toast.autoClose(6500);
+    return;
   }
 
   const jsonBody = JSON.stringify(payload);
@@ -549,17 +968,17 @@
   if (opts.autoDownloadOnCsp !== false) {
     downloaded = triggerDownload(fname, jsonBody);
   }
-  const msg = failReason.startsWith("http_")
+  const msg = (failReason || "").startsWith("http_")
     ? "Local daemon rejected sync (" + failReason + "). Re-copy snippet from Studio or import JSON below."
     : "Direct localhost sync blocked by site CSP/LNA — " + (clipboardCopied ? "copied sync payload" : "click Copy below") + (downloaded ? " & downloaded JSON." : ".");
-  toast.setStatus(msg, failReason.startsWith("http_"));
+  toast.setStatus(msg, (failReason || "").startsWith("http_"));
   toast.setActions([
     {
       label: clipboardCopied ? "Copied Payload" : "Copy Sync Payload",
       primary: true,
       onClick: async () => {
         const ok = await copyClipboard(clipText);
-        toast.setStatus(ok ? "Copied! Paste into Studio → Web Chat Sync or copy with the pill running." : "Clipboard blocked — use Download JSON.");
+        toast.setStatus(ok ? "Copied! Paste into Studio → All-Time Sync or copy with the pill running." : "Clipboard blocked — use Download JSON.");
       },
     },
     {
@@ -570,10 +989,12 @@
   window.__PROMPT4ME_LAST_SYNC__ = {
     ok: true,
     mode: "csp_fallback",
-    failReason,
+    failReason: failReason || "csp_or_offline",
     clipboardCopied,
     downloaded,
     clipText,
     payload,
+    skippedExisting: stats.skippedExisting,
+    stopped: stopRequested,
   };
 })();

@@ -1,6 +1,13 @@
 """Personalization subsystem: Style DNA, history importers, harvester, web sync, retriever, SQLite store."""
 
-from .harvester import ALL_HARVEST_SOURCES, discover_sources, harvest_local_history
+from .harvester import (
+    ALL_HARVEST_SOURCES,
+    discover_sources,
+    harvest_local_history,
+    harvest_ssh_hosts,
+    inspect_claude_code_retention,
+    protect_claude_code_history,
+)
 from .importers import (
     SAMPLE_ANTIGRAVITY_TRANSCRIPT,
     WEB_SYNC_CLIPBOARD_PREFIX,
@@ -8,6 +15,8 @@ from .importers import (
     analyze_turn_stylometry,
     import_history_content,
     import_history_path,
+    parse_claude_code_history_jsonl,
+    parse_prompt4me_bundle,
     parse_web_sync_payload,
 )
 from .meta_prompt import (
@@ -32,9 +41,14 @@ __all__ = [
     "build_console_snippet",
     "discover_sources",
     "harvest_local_history",
+    "harvest_ssh_hosts",
     "import_history_content",
     "import_history_path",
+    "inspect_claude_code_retention",
+    "parse_claude_code_history_jsonl",
+    "parse_prompt4me_bundle",
     "parse_style_dna_payload",
     "parse_web_sync_payload",
+    "protect_claude_code_history",
     "retrieve_examples",
 ]

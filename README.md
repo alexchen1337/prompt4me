@@ -41,39 +41,47 @@ Run diagnostics at any time (runtime, models, SQLite WAL, Electron binary, disco
 prompt4me doctor
 ```
 
-## Global Desktop Hotkeys (Conflict-Free)
+## Prompt-Anchored Pop-Up & Global Hotkeys
 
-Defaults never collide with VS Code / Cursor `Ctrl/⌘+Shift+P` Command Palette:
+The bar stays **completely invisible** until a prediction is ready, then springs up **directly above your active prompt box** (Windows `GetGUIThreadInfo` + `UIAutomationClient`, macOS Accessibility, Linux X11 `xdotool`). Press **`Tab`** or **click** the suggestion to autofill (never auto-sends), watch the `✓ Filled · edit freely [Undo]` micro-capsule appear, and it dissolves back to calm.
+
+In **terminals**, `Tab` is **never hijacked** (shell completion stays intact) — the strip auto-switches to smoked obsidian glass and shows the honest **`Ctrl ⇧ Space`** / **`⌘ ⇧ Space`** keycap instead.
 
 | Action | Windows / Linux | macOS |
 | :--- | :--- | :--- |
-| Inject Primary Draft (never presses Enter) | `Ctrl+Shift+Space` | `⌘+Shift+Space` |
-| Inject Alternate 1 / 2 | `Ctrl+Alt+1` / `Ctrl+Alt+2` | `⌘+⌥+1` / `⌘+⌥+2` |
+| Autofill Primary Draft (Chat & IDE) | `Tab` or **1-click** | `Tab` or **1-click** |
+| Autofill Primary Draft (Terminals / Fallback) | `Ctrl+Shift+Space` | `⌘+Shift+Space` |
+| Autofill Alternate 1 / 2 | `Ctrl+Alt+1` / `Ctrl+Alt+2` | `⌘+⌥+1` / `⌘+⌥+2` |
+| Cycle Primary ↔ Alternates (then `Tab`) | `Alt+↓` / `Alt+↑` | `⌥+↓` / `⌥+↑` |
+| Dismiss Pop-Up Bar (auto-fades after 20s) | `Esc` | `Esc` |
 | Capture & Predict Now | `Ctrl+Alt+P` | `⌘+⌥+P` |
-| Inline Quick-Tweak Pill | `Ctrl+Alt+E` | `⌘+⌥+E` |
-| Undo Last Injection (6.5s window) | `Ctrl+Alt+Z` | `⌘+⌥+Z` |
+| Inline Quick-Tweak Draft | `Ctrl+Alt+E` | `⌘+⌥+E` |
+| Undo Last Autofill (6.5s window) | `Ctrl+Alt+Z` | `⌘+⌥+Z` |
 | Toggle Snooze (15 min) | `Ctrl+Alt+M` | `⌘+⌥+M` |
-| Show / Hide Floating Pill | `Ctrl+Alt+H` | `⌘+⌥+H` |
+| Show / Hide Bar Manually | `Ctrl+Alt+H` | `⌘+⌥+H` |
 
 Inside the **Web Workbench / Overlay SDK**, use `Tab` (accept draft or 0ms inline prefix suffix), `Alt+→` (accept next word), `Alt+]` / `Alt+[` (cycle alternates), `Alt+1` / `Alt+2` (pick alternate), `Ctrl/⌘+Z` (native undo), `Alt+R` (regenerate), `Esc` (dismiss), and `Ctrl/⌘+I` (toggle Speed Waterfall Inspector).
 
 ## Key Capabilities
 
-- **Machined-Glass Electron Floating Pill (`desktop/`)**:
-  - Shadow-safe transparent canvas (`660×216`, top/bottom bezel snap, pure DIP multi-monitor drag, macOS vibrancy).
+- **Prompt-Anchored Machined-Glass Electron Strip (`desktop/`)**:
+  - Sleek 2-line frosted optical glass bar (`700×172` shadow-safe transparent canvas, graceful 2-line wrapping on GUI windows, Win32 DIP multi-monitor support, macOS vibrancy).
+  - Invisible until ready (auto-fades after 20s if untouched; hides instantly on window switch), zero-flicker `Tab` accept, JS-managed hover disclosure (`@voice`, speed telemetry, regen, edit, dismiss), `Alt+↓`/`Alt+↑` cycling across alternates, `✦ refined` lock-in when hovered, and honest dynamic keycaps.
   - Auto-switches to dark obsidian glass over terminals and suppresses predictions in sensitive windows (password managers, 1Password, Bitwarden, SSH key prompts).
   - Native Windows `KEYEVENTF_UNICODE` direct terminal typing (zero clipboard clobber), smart modifier release (never fires blind `Alt`), `OpenClipboard` retry + async restore, Win32 Job Object orphan reaping, and `Ctrl+Alt+Z` undo.
-- **Zero-Extension OS Watchers & Security (`prompt4me/adapters/`, `prompt4me/server.py`)**:
-  - `os_window.py`, `os_clipboard.py` (lock-free `GetClipboardSequenceNumber()` polling), `os_injector.py`, `tmux_watcher.py`, `antigravity_watcher.py` (tails `~/.gemini/antigravity/brain` & `~/.gemini/jetski/brain`).
-  - Scoped CORS & Private Network Access strictly on `/api/v1/harvest/web-ingest` with a per-daemon 128-bit `X-Prompt4Me-Sync-Token`; cross-origin requests to `/api/v1/desktop/*` and `/api/v1/adapters/*` return `403`.
+- **Native Prompt/Caret Anchor & Live Zero-Copy Watchers (`prompt4me/adapters/`, `prompt4me/server.py`)**:
+  - `os_caret.py` (Win32 `GetGUIThreadInfo` caret + persistent `UIAutomationClient` helper + smart composer fallback, macOS `AXFocusedUIElement`, Linux X11 `xdotool`), `agent_watcher.py` (live-tails active **Claude Code** & **Codex** JSONL logs for predictions + passive secondary follow-up learning), `os_window.py`, `os_clipboard.py`, `os_injector.py`, `tmux_watcher.py`, and `antigravity_watcher.py`.
+  - Scoped CORS & Private Network Access strictly on `/api/v1/harvest/web-ingest` and `/api/v1/harvest/synced-ids` with a per-daemon 128-bit `X-Prompt4Me-Sync-Token`; cross-origin requests to `/api/v1/desktop/*` and `/api/v1/adapters/*` return `403`.
   - Degraded zero-LLM mode serves Tier-0 Instant predictions immediately while `llama-server` boots in the background.
-- **Universal Local & Web History Harvester (`prompt4me/personalization/`)**:
-  - Read-only SHA-1 deduplicated scanning across **Claude Code**, **Codex CLI/App**, **Antigravity** (including Cortex step envelopes & Gemini `thought`-filtered `parts`), **Gemini CLI**, **Cursor** (indexed `cursorDiskKV` PK range scan + Lexical `richText`), **Cline / Roo Code**, **OpenCode**, and `~/Downloads` (ChatGPT/Claude/Gemini Takeout `.zip`, `MyActivity.html` with 20-min session splitting).
-  - `prompt4me web-sync --copy` / `--bookmarklet` (`void((function(){...})())` safe wrapper) for **claude.ai**, **chatgpt.com**, **gemini.google.com**, **perplexity.ai**, **grok.com**, and **chat.deepseek.com** with automatic CSP clipboard/download fallback.
+- **All-Time History Sync (`prompt4me/personalization/`, `web/web-extractor.js`)**:
+  - **All-Time Claude Code**: reads `~/.claude/projects/**/*.jsonl`, **`CLAUDE_CONFIG_DIR`**, Claude Desktop folders, and Windows↔WSL cross-discovery ahead of never-swept all-time **`~/.claude/history.jsonl`** backfill so rich assistant replies are preserved.
+  - **Claude Code Retention Guard**: `prompt4me protect-claude` (or 1-click in Studio) atomically sets `cleanupPeriodDays: 99999` in `~/.claude/settings.json` so future session logs are never deleted after 30 days.
+  - **All-Time Web Extractor (Zero Extension)**: paginates every chat across **claude.ai** (all orgs + `?tree=True&rendering_mode=messages&render_all_tools=true` + Claude Code Cloud `/code_sessions`, `/claude_code/sessions`, and `/v1/sessions/{id}/events`), **chatgpt.com** (active + `is_archived=true` + **Projects** + **Codex Cloud** `/backend-api/wham/tasks/list`), **gemini.google.com**, **perplexity.ai**, **grok.com**, and **chat.deepseek.com** with `429 Retry-After` backoff, incremental `synced-ids` skipping, streaming batch flushes, `Stop & Save` button, and automatic CSP clipboard/download fallback.
+  - **Multi-Machine & Full Exports**: pull other machines read-only via `--ssh HOST`, scan extra folders with `--extra-dir PATH`, merge portable `.p4m.json` bundles (`prompt4me bundle export/import`), or drop multi-shard ChatGPT/Claude/Takeout `.zip` exports (up to `512 MB` per shard) into `Import File` or `~/Downloads`.
 - **Calm Web Workbench & Master-Detail Style DNA Studio (`web/`)**:
-  - Vanilla HTML/CSS/JS, local system UI typography, unified light/dark tokens, collapsed-by-default Inspector with proportional Speed Waterfall (`Retrieve · Prefill · Decode` + `KV %`), and a sticky-footer macOS Settings-style Studio (`Local Agents`, `Web Chat Sync`, `Style Extractor`, `Import File`, `Learned Memory`).
-- **SQLite WAL + Cached Inverted-Index Retriever**:
-  - `PRAGMA journal_mode=WAL`, `PRAGMA data_version` external-write cache invalidation, `ON CONFLICT DO UPDATE` foreign-key safety, Porter-lite stemmed inverted index, and round-robin balancing across `(surface, turn_stage)`.
+  - Vanilla HTML/CSS/JS, local system UI typography, unified light/dark tokens, collapsed-by-default Inspector with proportional Speed Waterfall (`Retrieve · Prefill · Decode` + `KV %`), and a sticky-footer macOS Settings-style Studio (`Local Agents`, `All-Time Sync`, `Style Extractor`, `Import File`, `Learned Memory`).
+- **SQLite WAL + Sub-3ms Inverted-Index Retriever (10,000+ All-Time Pairs)**:
+  - `PRAGMA journal_mode=WAL`, `PRAGMA data_version` external-write cache invalidation, `ON CONFLICT DO UPDATE` foreign-key safety, precomputed BM25 posting contributions with top-IDF pruning + `heapq.nlargest(128)` (`<10 ms` p95 on `10,000` pairs), and `max_pairs=50,000`.
 
 ## Local Model Catalog
 
@@ -88,12 +96,17 @@ Inside the **Web Workbench / Overlay SDK**, use `Tab` (accept draft or 0ms inlin
 ## Useful CLI Commands
 
 ```bash
-prompt4me harvest --dry-run                 # Preview discovered local sources
-prompt4me harvest --new-profile --name "Me" # Harvest into your voice profile
-prompt4me web-sync --copy                   # Copy zero-extension web extractor
-prompt4me web-sync --bookmarklet            # Print draggable bookmarklet URL
-prompt4me import ~/Downloads/export.zip     # Import .zip / .json / .html / .jsonl
-prompt4me serve                             # Web workbench & API daemon only
+prompt4me harvest --dry-run                       # Preview discovered local sources
+prompt4me harvest --new-profile --name "Me"       # Harvest all-time local history (up to 50k pairs)
+prompt4me harvest --ssh macbook.local --ssh dev   # Pull logs read-only from other machines
+prompt4me harvest --extra-dir /path/to/backups    # Scan backup/synced directories
+prompt4me protect-claude                          # Set cleanupPeriodDays=99999 in ~/.claude/settings.json
+prompt4me bundle export ~/me.p4m.json             # Export portable deduplicated history bundle
+prompt4me bundle import ~/me.p4m.json             # Merge bundle on another machine (SHA-1 dedupe)
+prompt4me web-sync --copy                         # Copy zero-extension ALL-TIME web extractor
+prompt4me web-sync --bookmarklet                  # Print draggable all-time bookmarklet URL
+prompt4me import ~/Downloads/export.zip           # Import multi-shard .zip / .json / .html / .jsonl
+prompt4me serve                                   # Web workbench & API daemon only
 pytest -q | prompt4me predict --stdin --surface terminal
 ```
 

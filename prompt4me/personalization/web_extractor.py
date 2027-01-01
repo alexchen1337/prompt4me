@@ -16,7 +16,7 @@ def load_web_extractor_source() -> str:
 
 def build_console_snippet(
     daemon_url: str = "http://127.0.0.1:47821",
-    max_conversations: int = 30,
+    max_conversations: int = 0,
     scan_sidebar: bool = False,
     sync_token: str = "",
 ) -> str:
@@ -33,7 +33,7 @@ def build_console_snippet(
 
 def build_bookmarklet(
     daemon_url: str = "http://127.0.0.1:47821",
-    max_conversations: int = 30,
+    max_conversations: int = 0,
     scan_sidebar: bool = False,
     sync_token: str = "",
 ) -> str:

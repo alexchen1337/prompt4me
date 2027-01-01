@@ -381,7 +381,7 @@ def test_web_extractor_js_real_chromium_claude_chatgpt_gemini_and_csp(tmp_path):
                     route.fulfill(status=200, content_type="application/json", body=json.dumps([{"uuid": "org-1"}]))
                 elif url.startswith("https://claude.ai/api/organizations/org-1/chat_conversations?"):
                     route.fulfill(status=200, content_type="application/json", body=json.dumps([{"uuid": "c1", "name": "Test"}]))
-                elif url == "https://claude.ai/api/organizations/org-1/chat_conversations/c1":
+                elif url.startswith("https://claude.ai/api/organizations/org-1/chat_conversations/c1"):
                     route.fulfill(
                         status=200,
                         content_type="application/json",
@@ -400,7 +400,10 @@ def test_web_extractor_js_real_chromium_claude_chatgpt_gemini_and_csp(tmp_path):
                 elif url == "https://chatgpt.com/api/auth/session":
                     route.fulfill(status=200, content_type="application/json", body=json.dumps({"accessToken": "tok-mem"}))
                 elif url.startswith("https://chatgpt.com/backend-api/conversations"):
-                    route.fulfill(status=200, content_type="application/json", body=json.dumps({"items": [{"id": "g1", "title": "Eval"}]}))
+                    if "is_archived=true" in url:
+                        route.fulfill(status=200, content_type="application/json", body=json.dumps({"items": [], "total": 0}))
+                    else:
+                        route.fulfill(status=200, content_type="application/json", body=json.dumps({"items": [{"id": "g1", "title": "Eval"}], "total": 1}))
                 elif url == "https://chatgpt.com/backend-api/conversation/g1":
                     route.fulfill(
                         status=200,

@@ -8,7 +8,9 @@ from collections import OrderedDict
 from typing import Awaitable, Callable
 
 from ..schemas import ChatMessage, PredictRequest, PredictResponse, SurfaceType
+from .agent_watcher import AgentSessionWatcher
 from .antigravity_watcher import AntigravityTranscriptWatcher
+from .os_caret import AnchorRect, get_prompt_anchor
 from .os_clipboard import ClipboardWatcher
 from .os_injector import InjectionResult, inject_text_into_window, undo_injection
 from .os_window import ActiveWindow, get_active_window, is_sensitive_window
@@ -36,6 +38,7 @@ class DesktopController:
         self.clipboard_watcher = ClipboardWatcher(poll_interval=0.12)
         self.tmux_watcher = TmuxPaneWatcher(poll_interval=0.25, settle_polls=2)
         self.antigravity_watcher = AntigravityTranscriptWatcher(poll_interval=0.25)
+        self.agent_watcher = AgentSessionWatcher(poll_interval=0.5)
 
         self._window_task: asyncio.Task | None = None
         self._inflight_task: asyncio.Task | None = None
@@ -45,6 +48,7 @@ class DesktopController:
 
         self.active_window: ActiveWindow | None = None
         self.last_target_window: ActiveWindow | None = None
+        self._last_anchor: AnchorRect | None = None
         self._last_antigravity_window: ActiveWindow | None = None
         self.window_threads: OrderedDict[str, list[ChatMessage]] = OrderedDict()
         self._max_threads = 32
@@ -92,6 +96,7 @@ class DesktopController:
         tmux: bool = True,
         antigravity_transcript: str | None = None,
         antigravity_enabled: bool = True,
+        agent_logs: bool = True,
     ) -> None:
         self._running = True
         if not self._window_task or self._window_task.done():
@@ -101,6 +106,7 @@ class DesktopController:
             tmux=tmux,
             antigravity_transcript=antigravity_transcript,
             antigravity_enabled=antigravity_enabled,
+            agent_logs=agent_logs,
         )
 
     async def stop(self) -> None:
@@ -116,6 +122,7 @@ class DesktopController:
         await self.clipboard_watcher.stop()
         await self.tmux_watcher.stop()
         await self.antigravity_watcher.stop()
+        await self.agent_watcher.stop()
 
     async def configure(
         self,
@@ -124,6 +131,7 @@ class DesktopController:
         tmux: bool | None = None,
         antigravity_transcript: str | None = None,
         antigravity_enabled: bool | None = None,
+        agent_logs: bool | None = None,
     ) -> dict:
         if clipboard is True:
             await self.clipboard_watcher.start(self._on_clipboard_change)
@@ -149,6 +157,14 @@ class DesktopController:
             await self.antigravity_watcher.start(
                 self._on_antigravity_messages,
                 transcript_path=antigravity_transcript,
+            )
+
+        if agent_logs is False:
+            await self.agent_watcher.stop()
+        elif agent_logs is True:
+            await self.agent_watcher.start(
+                on_assistant_turn=self._on_agent_assistant_turn,
+                on_user_followup=self._on_agent_user_followup,
             )
         return self.status()
 
@@ -182,10 +198,16 @@ class DesktopController:
                     if win.surface == "antigravity":
                         self._last_antigravity_window = win
                     if window_switched:
-                        # Preempt stale generation immediately when user switches apps.
+                        # Preempt stale generation and hide bar on ANY window switch so it never lingers.
                         self._cancel_inflight()
+                        if is_sensitive_window(win) or self.last_prediction is not None:
+                            await self._broadcast("desktop_hide", {"reason": "window_switch", "window_id": win.window_id})
                     if changed:
-                        await self._broadcast("active_window", win.to_dict())
+                        anchor = await asyncio.to_thread(get_prompt_anchor, win)
+                        self._last_anchor = anchor
+                        payload = win.to_dict()
+                        payload["anchor"] = anchor.to_dict() if anchor else None
+                        await self._broadcast("active_window", payload)
             except asyncio.CancelledError:
                 break
             except Exception:
@@ -241,6 +263,12 @@ class DesktopController:
         surface: SurfaceType = surface_override or (win.surface if win else "generic")
         win_id = win.window_id if win else None
 
+        # Resolve active prompt/caret anchor rectangle so bar pops up RIGHT above the prompt.
+        anchor: AnchorRect | None = await asyncio.to_thread(get_prompt_anchor, win) if win else None
+        if anchor is not None:
+            self._last_anchor = anchor
+        anchor_dict = anchor.to_dict() if anchor else (self._last_anchor.to_dict() if self._last_anchor else None)
+
         # 1) Tier-0 Instant (<10ms) — arm the pill immediately before LLM even starts!
         tier0: PredictResponse | None = None
         if self._run_instant_prediction is not None:
@@ -271,6 +299,7 @@ class DesktopController:
                     "tier": 0,
                     "target_window_id": win_id,
                     "target_window": win.to_dict() if win else None,
+                    "anchor": anchor_dict,
                     "prediction": tier0.model_dump(),
                 },
             )
@@ -283,6 +312,7 @@ class DesktopController:
                     "request_seq": seq,
                     "surface": surface,
                     "target_window": win.to_dict() if win else None,
+                    "anchor": anchor_dict,
                 },
             )
 
@@ -318,6 +348,7 @@ class DesktopController:
                     "tier": 1 if pred.tier == "llm" else 0,
                     "target_window_id": win_id,
                     "target_window": win.to_dict() if win else None,
+                    "anchor": anchor_dict,
                     "prediction": pred.model_dump(),
                 },
             )
@@ -390,6 +421,47 @@ class DesktopController:
             source_event="antigravity_transcript",
             require_same_window=False,
         )
+
+    async def _on_agent_assistant_turn(self, source: str, messages: list[ChatMessage]) -> None:
+        if self.is_snoozed:
+            return
+        win = self.last_target_window
+        if is_sensitive_window(win):
+            return
+        surface: SurfaceType = "terminal" if (win and win.is_terminal) else ("claude" if source == "claude_code" else "terminal")
+        await self._predict_for_window(
+            win=win,
+            messages=messages,
+            surface_override=surface,
+            source_event=f"agent_log:{source}",
+            require_same_window=False,
+        )
+
+    async def _on_agent_user_followup(
+        self,
+        source: str,
+        assistant_context: str,
+        user_followup: str,
+        turn_number: int,
+        prior_user_prompt: str,
+    ) -> None:
+        if not assistant_context or not user_followup:
+            return
+        surface: SurfaceType = "claude" if source == "claude_code" else "terminal"
+        try:
+            await asyncio.to_thread(
+                self._record_feedback,
+                profile_id=None,
+                surface=surface,
+                action="manual",
+                assistant_context=assistant_context,
+                predicted_text="",
+                final_text=user_followup,
+                turn_number=turn_number,
+                prior_user_prompt=prior_user_prompt,
+            )
+        except Exception:
+            pass
 
     async def ingest_terminal(self, command: str = "", output: str = "", cwd: str = "") -> PredictResponse:
         win = self.last_target_window
@@ -556,6 +628,7 @@ class DesktopController:
                     "tier": 1 if restored_pred.tier == "llm" else 0,
                     "target_window_id": restored_pred.target_window_id,
                     "target_window": self._last_injected_window.to_dict() if self._last_injected_window else None,
+                    "anchor": self._last_anchor.to_dict() if self._last_anchor else None,
                     "prediction": restored_pred.model_dump(),
                 },
             )
@@ -568,6 +641,7 @@ class DesktopController:
             "snoozed_until": self.snoozed_until,
             "request_seq": self._request_seq,
             "active_window": self.last_target_window.to_dict() if self.last_target_window else None,
+            "anchor": self._last_anchor.to_dict() if self._last_anchor else None,
             "watchers": {
                 "clipboard": {
                     "enabled": self.clipboard_watcher.enabled,
@@ -581,6 +655,11 @@ class DesktopController:
                     "enabled": self.antigravity_watcher.enabled,
                     "path": str(self.antigravity_watcher.transcript_path) if self.antigravity_watcher.transcript_path else None,
                     "last_event_at": self.antigravity_watcher.last_event_at,
+                },
+                "agent_logs": {
+                    "enabled": self.agent_watcher.enabled,
+                    "paths": self.agent_watcher.tracked_paths,
+                    "last_event_at": self.agent_watcher.last_event_at,
                 },
             },
             "last_prediction": self.last_prediction.model_dump() if self.last_prediction else None,

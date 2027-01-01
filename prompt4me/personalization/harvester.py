@@ -14,9 +14,15 @@ Scans standard read-only locations for:
 from __future__ import annotations
 
 import json
+import os
+import platform
+import re
 import shutil
 import sqlite3
+import subprocess
+import tarfile
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,23 +36,26 @@ from .importers import (
     _strip_agent_noise,
     _turns_to_secondary_pairs,
     import_history_path,
+    parse_claude_code_history_jsonl,
     parse_claude_code_jsonl,
     parse_cline_json,
     parse_codex_jsonl,
     parse_gemini_cli_json,
 )
 
-_MAX_DOWNLOAD_BYTES = 150 * 1024 * 1024
+_MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
+_MAX_SSH_EXTRACT_BYTES = 256 * 1024 * 1024
+_SSH_HOST_RE = re.compile(r"^[a-zA-Z0-9._:@-]+$")
 
 ALL_HARVEST_SOURCES: list[dict[str, str]] = [
-    {"id": "claude_code", "label": "Claude Code", "hint": "~/.claude/projects/**/*.jsonl"},
+    {"id": "claude_code", "label": "Claude Code", "hint": "~/.claude/projects, all-time history.jsonl, Desktop & WSL"},
     {"id": "codex", "label": "Codex CLI / App", "hint": "~/.codex/sessions/**/*.jsonl"},
     {"id": "antigravity", "label": "Antigravity", "hint": "~/.gemini/{antigravity,jetski}/brain/**/transcript*.jsonl"},
     {"id": "gemini_cli", "label": "Gemini CLI", "hint": "~/.gemini/tmp/*/chats/session-*.json"},
     {"id": "cursor", "label": "Cursor IDE", "hint": "Cursor User/**/state.vscdb"},
     {"id": "cline", "label": "Cline / Roo Code", "hint": "globalStorage/*/tasks/*/api_conversation_history.json"},
     {"id": "opencode", "label": "OpenCode", "hint": "~/.local/share/opencode/storage"},
-    {"id": "downloads", "label": "Downloads & Exports", "hint": "~/Downloads (ChatGPT/Claude/Takeout .zip & web-sync JSON)"},
+    {"id": "downloads", "label": "Downloads & Exports", "hint": "~/Downloads (ChatGPT/Claude/Takeout .zip, .p4m.json & web-sync)"},
 ]
 
 
@@ -82,11 +91,77 @@ def _dedupe_paths(paths: list[Path]) -> list[Path]:
     return out
 
 
-def _claude_code_paths(home: Path) -> list[Path]:
-    root = home / ".claude" / "projects"
-    if not root.exists():
-        return []
-    return _dedupe_paths([p for p in root.rglob("*.jsonl") if p.is_file()])
+def _collect_claude_root(claude_dir: Path, out: list[Path]) -> None:
+    if not claude_dir.exists():
+        return
+    proj_root = claude_dir / "projects"
+    if proj_root.exists():
+        out.extend(p for p in proj_root.rglob("*.jsonl") if p.is_file())
+    hist_file = claude_dir / "history.jsonl"
+    if hist_file.is_file():
+        out.append(hist_file)
+
+
+def _claude_code_paths(home: Path, *, include_env_and_wsl: bool = False) -> list[Path]:
+    found: list[Path] = []
+    _collect_claude_root(home / ".claude", found)
+
+    if include_env_and_wsl:
+        cfg_env = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+        if cfg_env:
+            _collect_claude_root(Path(cfg_env).expanduser(), found)
+
+    # Claude Desktop session logs (retained without the 30-day CLI sweep).
+    for desktop_dir in (
+        home / "AppData" / "Roaming" / "Claude",
+        home / "Library" / "Application Support" / "Claude",
+        home / ".config" / "Claude",
+    ):
+        if desktop_dir.is_dir():
+            for p in desktop_dir.rglob("*.jsonl"):
+                if p.is_file():
+                    found.append(p)
+
+    # Best-effort Windows <-> WSL cross-discovery.
+    if include_env_and_wsl:
+        sys_name = platform.system().lower()
+        if sys_name == "windows":
+            try:
+                proc = subprocess.run(
+                    ["wsl.exe", "-l", "-q"],
+                    capture_output=True,
+                    text=False,
+                    timeout=1.5,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                if proc.returncode == 0 and proc.stdout:
+                    raw = proc.stdout.decode("utf-16-le", errors="ignore").replace("\x00", "")
+                    for line in raw.splitlines():
+                        distro = line.strip()
+                        if not distro or "/" in distro or "\\" in distro:
+                            continue
+                        wsl_home_root = Path(f"\\\\wsl.localhost\\{distro}\\home")
+                        if wsl_home_root.is_dir():
+                            for user_dir in wsl_home_root.iterdir():
+                                if user_dir.is_dir():
+                                    _collect_claude_root(user_dir / ".claude", found)
+            except Exception:
+                pass
+        else:
+            mnt_users = Path("/mnt/c/Users")
+            if mnt_users.is_dir():
+                try:
+                    for user_dir in mnt_users.iterdir():
+                        if user_dir.is_dir() and user_dir.name not in ("Public", "Default", "Default User", "All Users"):
+                            _collect_claude_root(user_dir / ".claude", found)
+                except OSError:
+                    pass
+
+    deduped = _dedupe_paths(found)
+    # Keep rich session JSONL files (real assistant replies) ahead of history.jsonl backfill.
+    rich = [p for p in deduped if p.name.lower() != "history.jsonl"]
+    hist = [p for p in deduped if p.name.lower() == "history.jsonl"]
+    return rich + hist
 
 
 def _codex_paths(home: Path) -> list[Path]:
@@ -182,6 +257,7 @@ def _downloads_export_paths(home: Path) -> list[Path]:
         low = p.name.lower()
         match = (
             (low.startswith("prompt4me-web-sync") and low.endswith(".json"))
+            or low.endswith(".p4m.json")
             or (low.endswith(".zip") and any(k in low for k in ("chatgpt", "claude", "takeout", "gemini")))
             or low in ("conversations.json", "myactivity.json", "myactivity.html")
         )
@@ -190,9 +266,9 @@ def _downloads_export_paths(home: Path) -> list[Path]:
     return _dedupe_paths(found)
 
 
-def _paths_for_source(source_id: str, home: Path) -> list[Path]:
+def _paths_for_source(source_id: str, home: Path, *, include_env_and_wsl: bool = False) -> list[Path]:
     if source_id == "claude_code":
-        return _claude_code_paths(home)
+        return _claude_code_paths(home, include_env_and_wsl=include_env_and_wsl)
     if source_id == "codex":
         return _codex_paths(home)
     if source_id == "antigravity":
@@ -497,13 +573,14 @@ def _parse_opencode_storage(storage_dir: Path, max_sessions: int = 150) -> Parse
 
 def discover_sources(home_dir: Path | None = None, include_downloads: bool = True) -> list[dict]:
     """Return metadata and discovered file counts for every supported local source."""
+    include_env_and_wsl = home_dir is None
     home = (home_dir or Path.home()).expanduser()
     report: list[dict] = []
     for meta in ALL_HARVEST_SOURCES:
         sid = meta["id"]
         if sid == "downloads" and not include_downloads:
             continue
-        paths = _paths_for_source(sid, home)
+        paths = _paths_for_source(sid, home, include_env_and_wsl=include_env_and_wsl)
         report.append(
             {
                 "id": sid,
@@ -528,7 +605,15 @@ def _read_jsonl_capped(path: Path, max_line_bytes: int = 262_144) -> str:
 
 def _parse_single_source_path(source_id: str, path: Path) -> ParsedHistory:
     if source_id == "claude_code":
-        return parse_claude_code_jsonl(_read_jsonl_capped(path))
+        raw = _read_jsonl_capped(path)
+        if path.name.lower() == "history.jsonl":
+            return parse_claude_code_history_jsonl(raw)
+        parsed = parse_claude_code_jsonl(raw)
+        if parsed.conversations_scanned == 0:
+            from .importers import _detect_and_parse_jsonl
+
+            return _detect_and_parse_jsonl(raw)
+        return parsed
     if source_id == "codex":
         return parse_codex_jsonl(_read_jsonl_capped(path))
     if source_id == "antigravity":
@@ -550,14 +635,38 @@ def _parse_single_source_path(source_id: str, path: Path) -> ParsedHistory:
     return import_history_path(path)
 
 
+def _collect_extra_dir_paths(extra_dirs: list[Path]) -> list[Path]:
+    found: list[Path] = []
+    for raw_dir in extra_dirs:
+        root = Path(raw_dir).expanduser()
+        if not root.exists():
+            continue
+        if root.is_file():
+            found.append(root)
+            continue
+        for p in root.rglob("*"):
+            if not p.is_file():
+                continue
+            low = p.name.lower()
+            if low.endswith((".jsonl", ".json", ".zip", ".html", ".htm")) or low == "state.vscdb":
+                try:
+                    if p.stat().st_size <= _MAX_DOWNLOAD_BYTES:
+                        found.append(p)
+                except OSError:
+                    continue
+    return _dedupe_paths(found)
+
+
 def harvest_local_history(
     sources: list[str] | None = None,
     *,
     home_dir: Path | None = None,
     include_downloads: bool = True,
-    max_files_per_source: int = 120,
+    extra_dirs: list[Path] | None = None,
+    max_files_per_source: int = 2000,
 ) -> HarvestBundle:
     """Scan local agent logs and downloaded exports across all selected sources."""
+    include_env_and_wsl = home_dir is None
     home = (home_dir or Path.home()).expanduser()
     allowed = {s["id"] for s in ALL_HARVEST_SOURCES}
     selected = [s for s in sources if s in allowed] if sources else [s["id"] for s in ALL_HARVEST_SOURCES]
@@ -569,7 +678,7 @@ def harvest_local_history(
         sid = meta["id"]
         if sid not in selected:
             continue
-        paths = _paths_for_source(sid, home)[: max(1, int(max_files_per_source))]
+        paths = _paths_for_source(sid, home, include_env_and_wsl=include_env_and_wsl)[: max(1, int(max_files_per_source))]
         src_pairs = 0
         src_convs = 0
         src_skipped = 0
@@ -605,4 +714,249 @@ def harvest_local_history(
             }
         )
 
+    if extra_dirs:
+        extra_paths = _collect_extra_dir_paths(extra_dirs)[: max(1, int(max_files_per_source))]
+        src_pairs = 0
+        src_convs = 0
+        src_skipped = 0
+        src_files = 0
+        src_errors = 0
+        for path in extra_paths:
+            try:
+                if path.name.lower() == "state.vscdb":
+                    parsed = _parse_cursor_vscdb(path)
+                else:
+                    parsed = import_history_path(path)
+            except Exception as exc:
+                src_errors += 1
+                bundle.errors.append(f"extra_dirs:{path.name}: {exc}")
+                continue
+            src_files += 1
+            src_convs += parsed.conversations_scanned
+            src_skipped += parsed.opening_prompts_skipped
+            src_pairs += len(parsed.pairs)
+            bundle.pairs.extend(parsed.pairs)
+        bundle.total_files_scanned += src_files
+        bundle.total_conversations += src_convs
+        bundle.total_opening_skipped += src_skipped
+        bundle.sources_report.append(
+            {
+                "id": "extra_dirs",
+                "label": "Extra Folders",
+                "files_found": len(extra_paths),
+                "files_scanned": src_files,
+                "conversations_scanned": src_convs,
+                "opening_prompts_skipped": src_skipped,
+                "pairs_extracted": src_pairs,
+                "errors": src_errors,
+            }
+        )
+
     return bundle
+
+
+def _safe_extract_tar(tar_bytes: bytes, dest_dir: Path, max_bytes: int = _MAX_SSH_EXTRACT_BYTES) -> int:
+    import io
+
+    dest_resolved = dest_dir.resolve()
+    total_extracted = 0
+    with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:*") as tf:
+        for member in tf.getmembers():
+            # Reject symlinks, hardlinks, devices, FIFOs, and path traversal.
+            if not member.isfile():
+                continue
+            name = member.name.replace("\\", "/")
+            if name.startswith("/") or ".." in Path(name).parts:
+                continue
+            target = (dest_resolved / name).resolve()
+            if not target.is_relative_to(dest_resolved):
+                continue
+            if total_extracted + member.size > max_bytes:
+                raise ValueError("Remote SSH archive exceeds 256 MB safety cap.")
+            fobj = tf.extractfile(member)
+            if fobj is None:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with fobj, target.open("wb") as out_fh:
+                shutil.copyfileobj(fobj, out_fh)
+            total_extracted += member.size
+    return total_extracted
+
+
+def harvest_ssh_hosts(hosts: list[str], *, max_files_per_source: int = 2000) -> HarvestBundle:
+    """Pull Claude Code, Codex, Antigravity, Gemini CLI & OpenCode logs over read-only SSH."""
+    merged = HarvestBundle()
+    remote_cmd = (
+        "dirs=''; "
+        "for d in .claude/projects .claude/history.jsonl .codex/sessions .codex/archived_sessions "
+        ".gemini/antigravity/brain .gemini/jetski/brain .gemini/tmp .gemini/history .local/share/opencode/storage; do "
+        "if [ -e \"$HOME/$d\" ]; then dirs=\"$dirs $d\"; fi; done; "
+        "if [ -n \"$dirs\" ]; then tar -C \"$HOME\" -czf - $dirs 2>/dev/null || true; fi"
+    )
+    for raw_host in hosts:
+        host = str(raw_host or "").strip()
+        if not host:
+            continue
+        if host.startswith("-") or not _SSH_HOST_RE.match(host):
+            merged.errors.append(f"ssh:{host}: invalid host format")
+            continue
+        try:
+            proc = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host, remote_cmd],
+                capture_output=True,
+                timeout=45.0,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except Exception as exc:
+            merged.errors.append(f"ssh:{host}: {exc}")
+            continue
+        if proc.returncode != 0 and not proc.stdout:
+            err = (proc.stderr or b"").decode("utf-8", errors="ignore").strip()[:160]
+            merged.errors.append(f"ssh:{host}: exit {proc.returncode} {err}")
+            continue
+        if not proc.stdout:
+            merged.sources_report.append(
+                {
+                    "id": f"ssh:{host}",
+                    "label": f"SSH · {host}",
+                    "files_found": 0,
+                    "files_scanned": 0,
+                    "conversations_scanned": 0,
+                    "opening_prompts_skipped": 0,
+                    "pairs_extracted": 0,
+                    "errors": 0,
+                }
+            )
+            continue
+        with tempfile.TemporaryDirectory(prefix="p4m_ssh_") as tmp:
+            tmp_home = Path(tmp)
+            try:
+                _safe_extract_tar(proc.stdout, tmp_home)
+            except Exception as exc:
+                merged.errors.append(f"ssh:{host}: extract failed ({exc})")
+                continue
+            sub = harvest_local_history(
+                home_dir=tmp_home,
+                include_downloads=False,
+                max_files_per_source=max_files_per_source,
+            )
+            merged.pairs.extend(sub.pairs)
+            merged.total_files_scanned += sub.total_files_scanned
+            merged.total_conversations += sub.total_conversations
+            merged.total_opening_skipped += sub.total_opening_skipped
+            merged.errors.extend(f"{host}:{e}" for e in sub.errors)
+            merged.sources_report.append(
+                {
+                    "id": f"ssh:{host}",
+                    "label": f"SSH · {host}",
+                    "files_found": sub.total_files_scanned,
+                    "files_scanned": sub.total_files_scanned,
+                    "conversations_scanned": sub.total_conversations,
+                    "opening_prompts_skipped": sub.total_opening_skipped,
+                    "pairs_extracted": len(sub.pairs),
+                    "errors": len(sub.errors),
+                }
+            )
+    return merged
+
+
+def inspect_claude_code_retention(home_dir: Path | None = None) -> dict:
+    """Report Claude Code log retention (`cleanupPeriodDays`, default 30) and all-time history.jsonl stats."""
+    home = (home_dir or Path.home()).expanduser()
+    claude_dir = home / ".claude"
+    if home_dir is None:
+        cfg_env = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+        if cfg_env:
+            claude_dir = Path(cfg_env).expanduser()
+    settings_path = claude_dir / "settings.json"
+    history_path = claude_dir / "history.jsonl"
+    proj_dir = claude_dir / "projects"
+
+    cleanup_days: int | None = None
+    settings_exists = settings_path.is_file()
+    if settings_exists:
+        try:
+            data = json.loads(settings_path.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(data, dict) and isinstance(data.get("cleanupPeriodDays"), (int, float)):
+                cleanup_days = int(data["cleanupPeriodDays"])
+        except Exception:
+            cleanup_days = None
+
+    effective_days = cleanup_days if cleanup_days is not None else 30
+    history_exists = history_path.is_file()
+    history_bytes = 0
+    history_lines = 0
+    if history_exists:
+        try:
+            history_bytes = history_path.stat().st_size
+            with history_path.open("r", encoding="utf-8", errors="ignore") as fh:
+                history_lines = sum(1 for ln in fh if ln.strip())
+        except OSError:
+            pass
+
+    proj_files = 0
+    oldest_age_days = 0.0
+    if proj_dir.is_dir():
+        now = time.time()
+        oldest_mtime = now
+        for p in proj_dir.rglob("*.jsonl"):
+            if p.is_file():
+                proj_files += 1
+                mt = _safe_mtime(p)
+                if mt > 0 and mt < oldest_mtime:
+                    oldest_mtime = mt
+        if proj_files > 0:
+            oldest_age_days = round(max(0.0, (now - oldest_mtime) / 86400.0), 1)
+
+    return {
+        "claude_dir": str(claude_dir),
+        "settings_path": str(settings_path),
+        "settings_exists": settings_exists,
+        "cleanup_period_days": cleanup_days,
+        "effective_cleanup_days": effective_days,
+        "protected": effective_days >= 3650,
+        "history_jsonl_exists": history_exists,
+        "history_jsonl_bytes": history_bytes,
+        "history_jsonl_prompts": history_lines,
+        "project_session_files": proj_files,
+        "oldest_session_age_days": oldest_age_days,
+    }
+
+
+def protect_claude_code_history(days: int = 99999, home_dir: Path | None = None) -> dict:
+    """Set `cleanupPeriodDays` in `~/.claude/settings.json` atomically while preserving existing keys."""
+    safe_days = max(1, int(days))
+    home = (home_dir or Path.home()).expanduser()
+    claude_dir = home / ".claude"
+    if home_dir is None:
+        cfg_env = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+        if cfg_env:
+            claude_dir = Path(cfg_env).expanduser()
+    claude_dir.mkdir(parents=True, exist_ok=True)
+    settings_path = claude_dir / "settings.json"
+
+    existing: dict = {}
+    if settings_path.is_file():
+        raw = settings_path.read_text(encoding="utf-8", errors="ignore").strip()
+        if raw:
+            parsed = json.loads(raw)
+            if not isinstance(parsed, dict):
+                raise ValueError(f"{settings_path} is not a JSON object.")
+            existing = parsed
+
+    existing["cleanupPeriodDays"] = safe_days
+    fd, tmp_name = tempfile.mkstemp(prefix=".p4m_claude_", suffix=".json", dir=str(claude_dir))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(existing, fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp_name, settings_path)
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+
+    return inspect_claude_code_retention(home_dir=home_dir)
+

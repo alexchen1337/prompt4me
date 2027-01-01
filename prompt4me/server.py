@@ -42,10 +42,14 @@ from .personalization import (
     build_bookmarklet,
     build_console_snippet,
     discover_sources,
+    harvest_ssh_hosts,
+    inspect_claude_code_retention,
     parse_style_dna_payload,
+    protect_claude_code_history,
 )
 from .schemas import (
     AntigravityIngestRequest,
+    ClaudeRetentionProtectRequest,
     ClipboardIngestRequest,
     FeedbackRequest,
     HarvestScanRequest,
@@ -54,6 +58,7 @@ from .schemas import (
     PredictRequest,
     PredictResponse,
     ProfileSelectRequest,
+    SshHarvestRequest,
     StyleDnaImportRequest,
     WebSyncIngestRequest,
 )
@@ -211,6 +216,7 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
                 tmux=True,
                 antigravity_transcript=os.environ.get("PROMPT4ME_ANTIGRAVITY_TRANSCRIPT") or None,
                 antigravity_enabled=True,
+                agent_logs=True,
             )
         yield
         for t in list(bg_tasks):
@@ -238,6 +244,7 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
         origin = request.headers.get("origin", "")
         path = request.url.path
         is_web_ingest = path == "/api/v1/harvest/web-ingest"
+        is_web_sync_route = path in ("/api/v1/harvest/web-ingest", "/api/v1/harvest/synced-ids")
         is_privileged = path.startswith("/api/v1/desktop/") or path.startswith("/api/v1/adapters/")
 
         # Reject cross-origin requests from arbitrary web pages to privileged OS injection/file endpoints.
@@ -247,9 +254,9 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
         # Handle CORS preflight explicitly.
         if request.method == "OPTIONS":
             headers: dict[str, str] = {}
-            if is_web_ingest:
+            if is_web_sync_route:
                 headers["Access-Control-Allow-Origin"] = origin or "*"
-                headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
+                headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
                 headers["Access-Control-Allow-Headers"] = "Content-Type, X-Prompt4Me-Sync-Token"
                 headers["Access-Control-Allow-Private-Network"] = "true"
                 headers["Vary"] = "Origin"
@@ -262,14 +269,14 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
                 return JSONResponse(status_code=204, content=None, headers=headers)
             return JSONResponse(status_code=403, content={"detail": "Origin not allowed"})
 
-        # Cap body size on web-ingest to 10 MB.
+        # Cap body size on web-ingest to 25 MB for large all-time batches.
         if is_web_ingest:
             cl = request.headers.get("content-length")
-            if cl and cl.isdigit() and int(cl) > 10 * 1024 * 1024:
-                return JSONResponse(status_code=413, content={"detail": "Payload too large (max 10 MB)."})
+            if cl and cl.isdigit() and int(cl) > 25 * 1024 * 1024:
+                return JSONResponse(status_code=413, content={"detail": "Payload too large (max 25 MB)."})
 
         response = await call_next(request)
-        if is_web_ingest:
+        if is_web_sync_route:
             response.headers["Access-Control-Allow-Origin"] = origin or "*"
             response.headers["Access-Control-Allow-Private-Network"] = "true"
             response.headers["Vary"] = "Origin"
@@ -441,7 +448,7 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
     @app.get("/api/v1/onboarding/status")
     async def onboarding_status() -> dict:
         sources = await asyncio.to_thread(discover_sources, include_downloads=True)
-        total_files = sum(int(s.get("count") or 0) for s in sources)
+        total_files = sum(int(s.get("file_count") or s.get("count") or 0) for s in sources)
         eng_health = await engine.health()
         return {
             "is_seeded_only": store.is_seeded_only(),
@@ -657,11 +664,74 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
             store.harvest_machine,
             req.sources,
             include_downloads=req.include_downloads,
+            extra_dirs=[Path(d) for d in req.extra_dirs] if req.extra_dirs else None,
             profile_id=target_pid,
             create_new_profile=create_new,
             new_profile_name=new_name,
             max_pairs=req.max_pairs,
         )
+        cache.invalidate_profile(result["profile_id"])
+        _track_task(_warm_active_profile())
+        result["updated_voice"] = result["updated_voice"].model_dump()
+        await broadcaster.broadcast("history_imported", result)
+        return result
+
+    @app.get("/api/v1/harvest/synced-ids")
+    async def harvest_synced_ids(request: Request, source: str = "generic_web") -> dict:
+        origin = request.headers.get("origin", "")
+        if origin and not _is_local_origin(origin):
+            provided = request.headers.get("x-prompt4me-sync-token", "")
+            if not provided or not hmac.compare_digest(provided, sync_token):
+                raise HTTPException(
+                    status_code=401,
+                    detail="Invalid or missing X-Prompt4Me-Sync-Token.",
+                )
+        ids = await asyncio.to_thread(store.get_synced_conversation_ids, source)
+        return {"source": source, "ids": ids, "count": len(ids)}
+
+    @app.get("/api/v1/harvest/claude-retention")
+    async def harvest_claude_retention() -> dict:
+        data = await asyncio.to_thread(inspect_claude_code_retention)
+        data["sync_summary"] = await asyncio.to_thread(store.get_synced_summary)
+        return data
+
+    @app.post("/api/v1/harvest/protect-claude-retention")
+    async def harvest_protect_claude_retention(req: ClaudeRetentionProtectRequest) -> dict:
+        try:
+            return await asyncio.to_thread(protect_claude_code_history, req.days)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/v1/harvest/ssh")
+    async def harvest_ssh(req: SshHarvestRequest) -> dict:
+        hosts = [h.strip() for h in (req.hosts or []) if h and h.strip()]
+        if not hosts:
+            raise HTTPException(status_code=400, detail="Provide at least one SSH host (e.g. user@server).")
+        create_new = req.create_new_profile
+        target_pid = req.profile_id
+        new_name = req.new_profile_name
+        if not create_new and not target_pid:
+            active = store.get_profile()
+            if active.source == "seeded":
+                create_new = True
+                new_name = new_name or (os.environ.get("USERNAME") or os.environ.get("USER") or "Me")
+
+        bundle = await asyncio.to_thread(harvest_ssh_hosts, hosts)
+        result = await asyncio.to_thread(
+            store.import_extracted_pairs,
+            bundle.pairs,
+            format_detected="ssh_harvest",
+            conversations_scanned=bundle.total_conversations,
+            opening_prompts_skipped=bundle.total_opening_skipped,
+            source_tag="ssh",
+            profile_id=target_pid,
+            create_new_profile=create_new,
+            new_profile_name=new_name,
+            max_pairs=req.max_pairs,
+        )
+        result["sources_report"] = bundle.sources_report
+        result["total_files_scanned"] = bundle.total_files_scanned
+        result["errors"] = bundle.errors[:20]
         cache.invalidate_profile(result["profile_id"])
         _track_task(_warm_active_profile())
         result["updated_voice"] = result["updated_voice"].model_dump()
@@ -696,7 +766,7 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
         return result
 
     @app.get("/api/v1/harvest/web-extractor")
-    async def harvest_web_extractor(max_conversations: int = 30) -> dict:
+    async def harvest_web_extractor(max_conversations: int = 0) -> dict:
         daemon_url = cfg.daemon_base_url
         return {
             "daemon_url": daemon_url,
@@ -768,12 +838,13 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
 
     @app.post("/api/v1/desktop/watchers")
     async def desktop_watchers(body: dict) -> dict:
-        if not desktop._running and any(body.get(k) for k in ("clipboard", "tmux", "antigravity_enabled", "antigravity_transcript")):
+        if not desktop._running and any(body.get(k) for k in ("clipboard", "tmux", "antigravity_enabled", "antigravity_transcript", "agent_logs")):
             await desktop.start(
                 clipboard=bool(body.get("clipboard", True)),
                 tmux=bool(body.get("tmux", True)),
                 antigravity_transcript=body.get("antigravity_transcript"),
                 antigravity_enabled=bool(body.get("antigravity_enabled", True)),
+                agent_logs=bool(body.get("agent_logs", True)),
             )
             return desktop.status()
         return await desktop.configure(
@@ -781,6 +852,7 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
             tmux=body.get("tmux"),
             antigravity_transcript=body.get("antigravity_transcript"),
             antigravity_enabled=body.get("antigravity_enabled"),
+            agent_logs=body.get("agent_logs"),
         )
 
     @app.post("/api/v1/desktop/accept")
@@ -870,6 +942,7 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
                     "request_seq": desktop.request_seq,
                     "snoozed_until": desktop.snoozed_until,
                     "active_window": desktop.last_target_window.to_dict() if desktop.last_target_window else None,
+                    "anchor": desktop._last_anchor.to_dict() if getattr(desktop, "_last_anchor", None) else None,
                     "last_prediction": desktop.last_prediction.model_dump() if desktop.last_prediction else None,
                 },
             )
