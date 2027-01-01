@@ -38,6 +38,7 @@ BANNED_CLICHES: frozenset[str] = frozenset({
     "wrap it up",
     "check the diff",
     "keep it minimal",
+    "keep it flat",
     "drop the wrapper",
     "fix anything red",
     "check boundary conditions too",

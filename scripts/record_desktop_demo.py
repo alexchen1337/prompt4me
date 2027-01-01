@@ -313,9 +313,18 @@ uvicorn.run(app, host="127.0.0.1", port={PORT}, log_level="warning")
             _raise_pill()
             time.sleep(1.5)
             _screenshot("desktop_01_antigravity.png")
+            # Hover pill to reveal speed telemetry & controls, then preview Alternate 1 + keycap morph
+            subprocess.run(["xdotool", "mousemove", "640", "695"], env=_env(), capture_output=True)
+            time.sleep(0.8)
+            subprocess.run(["xdotool", "mousemove", "500", "736"], env=_env(), capture_output=True)
+            time.sleep(0.8)
             subprocess.run(["xdotool", "mousemove", "400", "405", "click", "1"], env=_env(), capture_output=True)
             time.sleep(0.2)
-            httpx.post(f"{BASE_URL}/api/v1/desktop/accept", json={"choice": "primary"}, timeout=10.0)
+            httpx.post(
+                f"{BASE_URL}/api/v1/desktop/accept",
+                json={"choice": "primary", "prediction_id": st1["last_prediction"].get("prediction_id", "")},
+                timeout=10.0,
+            )
             time.sleep(0.25)
             _raise_pill()
             time.sleep(1.8)

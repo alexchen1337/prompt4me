@@ -181,7 +181,7 @@ def main() -> int:
                 page.wait_for_timeout(400)
                 page.keyboard.press("Tab")
                 page.wait_for_timeout(700)
-                page.keyboard.type(" + flat", delay=55)
+                page.keyboard.type(" + zero deps", delay=55)
                 page.wait_for_timeout(500)
                 page.keyboard.press("Enter")
                 page.wait_for_timeout(600)
@@ -207,11 +207,14 @@ def main() -> int:
                 page.wait_for_timeout(1800)
                 page.screenshot(path=str(ARTIFACT_DIR / "01b_multiturn_context.png"))
 
-                # --- Scene 2: Master-Detail Style DNA Studio (Local Agents + Style Extractor) ---
-                print("[demo] Scene 2: Style Studio (Local Agents + Style Extractor + Import)", flush=True)
+                # --- Scene 2: Master-Detail Style DNA Studio (Local Agents + Web Chat Sync + Style Extractor) ---
+                print("[demo] Scene 2: Style Studio (Local Agents + Web Chat Sync + Style Extractor + Import)", flush=True)
                 page.locator("#openStudioBtn").click()
                 page.wait_for_timeout(1000)
                 page.screenshot(path=str(ARTIFACT_DIR / "05_harvest_web_sync.png"))
+
+                page.locator("#tabBtnWebsync").click()
+                page.wait_for_timeout(1000)
 
                 page.locator("#tabBtnDna").click()
                 page.wait_for_timeout(600)

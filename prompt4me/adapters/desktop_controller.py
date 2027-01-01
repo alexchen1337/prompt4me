@@ -51,11 +51,19 @@ class DesktopController:
 
         self.last_prediction: PredictResponse | None = None
         self.last_prediction_at: float = 0.0
+        self._pred_by_id: OrderedDict[str, PredictResponse] = OrderedDict()
         self.last_injection: InjectionResult | None = None
         self._last_injected_text: str = ""
         self._last_injected_window: ActiveWindow | None = None
         self._last_injected_at: float = 0.0
         self._last_injected_pred: PredictResponse | None = None
+
+    def _remember_prediction(self, pred: PredictResponse) -> None:
+        if pred.prediction_id:
+            self._pred_by_id[pred.prediction_id] = pred
+            self._pred_by_id.move_to_end(pred.prediction_id)
+            while len(self._pred_by_id) > 8:
+                self._pred_by_id.popitem(last=False)
 
     @property
     def is_snoozed(self) -> bool:
@@ -253,6 +261,7 @@ class DesktopController:
         if tier0 is not None and seq == self._request_seq and not _window_stale():
             self.last_prediction = tier0
             self.last_prediction_at = time.time()
+            self._remember_prediction(tier0)
             await self._broadcast(
                 "desktop_draft",
                 {
@@ -299,6 +308,7 @@ class DesktopController:
             )
             self.last_prediction = pred
             self.last_prediction_at = time.time()
+            self._remember_prediction(pred)
             await self._broadcast(
                 "desktop_prediction",
                 {
@@ -457,10 +467,9 @@ class DesktopController:
         return {"ok": True}
 
     async def accept(self, choice: str = "primary", custom_text: str = "", prediction_id: str = "") -> dict:
-        if not self.last_prediction and not custom_text.strip():
+        pred = (self._pred_by_id.get(prediction_id) if prediction_id else None) or self.last_prediction
+        if not pred and not custom_text.strip():
             return {"ok": False, "error": "No active prediction to inject."}
-
-        pred = self.last_prediction
         # Cancel any in-flight Tier-1 refinement so it can never resurrect a consumed pill.
         self._cancel_inflight()
 
