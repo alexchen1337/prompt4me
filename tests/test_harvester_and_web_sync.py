@@ -344,13 +344,20 @@ def test_web_extractor_js_real_chromium_claude_chatgpt_gemini_and_csp(tmp_path):
             time.sleep(0.1)
         assert ready, "Test FastAPI daemon failed to start"
 
-        snippet = build_console_snippet(daemon_url=base_url, max_conversations=5).replace(
-            '"autoDownloadOnCsp": true', '"autoDownloadOnCsp": true, "paceMs": 0'
+        snippet = build_console_snippet(
+            daemon_url=base_url,
+            max_conversations=5,
+            sync_token=app.state.sync_token,
+        ).replace('"autoDownloadOnCsp": true', '"autoDownloadOnCsp": true, "paceMs": 0')
+        bm = build_bookmarklet(
+            daemon_url=base_url,
+            max_conversations=5,
+            sync_token=app.state.sync_token,
         )
-        bm = build_bookmarklet(daemon_url=base_url, max_conversations=5)
         assert bm.startswith("javascript:")
         bm_js = unquote(bm[len("javascript:") :])
         assert "http://127.0.0.1:" in bm_js
+        assert "void((function(){" in bm_js
 
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)

@@ -1,11 +1,11 @@
 /**
  * prompt4me Embeddable Overlay SDK (Zero Browser Extension)
  *
- * Attaches two synchronized, non-destructive suggestion surfaces to any composer:
- *  1. Floating Wispr Flow pill anchored directly above the input box
- *  2. Inline ghost text rendered behind an empty transparent textarea (Codex style)
- *
- * Never auto-sends. Desktop: Tab accepts into editable draft. Mobile: Space or Tap.
+ * Features:
+ * - SSE streaming (`/api/v1/predict/stream`): paints Tier-0 Instant in <10ms, upgrades smoothly via Tier-1 LLM
+ * - Zero double-echo: shows primary in pill when empty; inline ghost text STRICTLY for 0ms client prefix-matching
+ * - Anti-jitter upgrade lock: never jumps text under hovered cursor, cycling, or active typing
+ * - Full keyboard map: Tab, Alt+Right (next word), Alt+]/[ (cycle), Alt+1/2, Ctrl/Cmd+Z undo, Esc, Alt+R
  */
 (function (global) {
   "use strict";
@@ -41,12 +41,22 @@
       this.onFeedback = opts.onFeedback || (() => {});
 
       this.currentPrediction = null;
+      this.pendingTier1 = null;
+      this.candidatePool = [];
+      this.cycleIndex = 0;
       this.lastAcceptedPredicted = null;
+      this.lastUndoSnapshot = null;
       this.lastAssistantContext = "";
       this.isLoading = false;
+      this.isError = false;
       this.dismissed = false;
+      this.hovered = false;
+      this.hoverLockTimer = null;
+      this.upgradeLocked = false;
       this.abortController = null;
       this.prefillNoticeTimer = null;
+      this.requestSeq = 0;
+      this.activeSuffixMatch = "";
 
       this._mountUI();
       this._bindEvents();
@@ -55,16 +65,16 @@
     _mountUI() {
       this.composerEl.classList.add("p4m-composer-host");
 
-      // Floating Wispr Flow pill (anchored above composer)
       this.pill = el("div", "p4m-pill");
       this.pill.setAttribute("role", "region");
+      this.pill.setAttribute("aria-live", "polite");
       this.pill.setAttribute("aria-label", "prompt4me follow-up prediction");
       this.pill.dataset.state = "hidden";
 
       const mainRow = el("div", "p4m-pill-main");
       this.acceptBtn = el("button", "p4m-pill-primary");
       this.acceptBtn.type = "button";
-      this.acceptBtn.title = "Accept into prompt box (never auto-sends)";
+      this.acceptBtn.title = "Accept into draft (never auto-sends)";
 
       this.indicator = el("span", "p4m-indicator");
       this.dot = el("span", "p4m-local-dot");
@@ -77,13 +87,17 @@
 
       this.primaryText = el("span", "p4m-pill-text", "");
       this.keycap = el("kbd", "p4m-keycap", "Tab");
-
       this.acceptBtn.append(this.indicator, this.primaryText, this.keycap);
 
       const actions = el("div", "p4m-pill-actions");
+      this.refinedBtn = el("button", "p4m-refined-btn", "✦ refined");
+      this.refinedBtn.type = "button";
+      this.refinedBtn.hidden = true;
+      this.refinedBtn.title = "Apply refined local LLM draft";
+
       this.regenBtn = el("button", "p4m-icon-btn");
       this.regenBtn.type = "button";
-      this.regenBtn.title = "Regenerate follow-up";
+      this.regenBtn.title = "Regenerate (Alt+R)";
       this.regenBtn.setAttribute("aria-label", "Regenerate prediction");
       this.regenBtn.innerHTML =
         '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
@@ -95,7 +109,7 @@
       this.dismissBtn.innerHTML =
         '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
 
-      actions.append(this.regenBtn, this.dismissBtn);
+      actions.append(this.refinedBtn, this.regenBtn, this.dismissBtn);
       mainRow.append(this.acceptBtn, actions);
 
       this.subRow = el("div", "p4m-pill-sub");
@@ -105,19 +119,16 @@
 
       this.pill.append(mainRow, this.subRow);
 
-      // Subtle post-prefill confirmation strip with crisp checkmark
       this.noticeBar = el("div", "p4m-notice");
       this.noticeBar.dataset.state = "hidden";
       this.noticeBar.innerHTML =
         '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
-      this.noticeText = el("span", "", "Pre-filled · edit freely, press Enter to send");
+      this.noticeText = el("span", "", "Pre-filled · edit freely");
       this.noticeBar.appendChild(this.noticeText);
 
-      // Insert pill & notice above the composer surface
       this.composerEl.insertBefore(this.pill, this.composerEl.firstChild);
       this.composerEl.insertBefore(this.noticeBar, this.pill.nextSibling);
 
-      // Inline ghost mirror wrapped cleanly around textarea
       const parent = this.inputEl.parentElement;
       if (parent && !parent.classList.contains("p4m-input-wrap")) {
         const wrap = el("div", "p4m-input-wrap");
@@ -136,63 +147,212 @@
       this.pill.dataset.mobile = mobile ? "true" : "false";
     }
 
+    _allCandidates() {
+      if (!this.currentPrediction) return [];
+      return [this.currentPrediction.primary, ...(this.currentPrediction.alternates || [])].filter(Boolean);
+    }
+
+    _activeCandidateText() {
+      const list = this._allCandidates();
+      if (!list.length) return "";
+      return list[Math.min(this.cycleIndex, list.length - 1)] || list[0];
+    }
+
     _bindEvents() {
-      this.acceptBtn.addEventListener("click", () => {
-        if (this.currentPrediction && this.currentPrediction.primary) {
-          this.accept(this.currentPrediction.primary, "primary");
+      this.pill.addEventListener("mouseenter", () => {
+        this.hovered = true;
+        clearTimeout(this.hoverLockTimer);
+        this.hoverLockTimer = setTimeout(() => { this.upgradeLocked = true; }, 60);
+      });
+      this.pill.addEventListener("mouseleave", () => {
+        this.hovered = false;
+        clearTimeout(this.hoverLockTimer);
+        this.upgradeLocked = false;
+        if (this.pendingTier1 && this.currentPrediction) {
+          const next = this.pendingTier1;
+          this.pendingTier1 = null;
+          this.refinedBtn.hidden = true;
+          this.renderPrediction(next, { isUpgrade: true });
         }
       });
 
+      this.refinedBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (this.pendingTier1) {
+          const next = this.pendingTier1;
+          this.pendingTier1 = null;
+          this.refinedBtn.hidden = true;
+          this.renderPrediction(next, { isUpgrade: true });
+        }
+      });
+
+      this.acceptBtn.addEventListener("click", () => {
+        if (this.isError) {
+          this.predict({ force: true, bypassCache: true });
+          return;
+        }
+        if (this.isLoading || !this.currentPrediction) return;
+        this.accept(this._activeCandidateText(), "primary");
+      });
+
       this.regenBtn.addEventListener("click", () => {
-        this.predict({ temperature: 0.72, force: true });
+        this.predict({ temperature: 0.65, force: true, bypassCache: true });
       });
 
       this.dismissBtn.addEventListener("click", () => {
         this.dismiss(true);
       });
 
+      this.inputEl.addEventListener("scroll", () => {
+        if (this.ghostEl) this.ghostEl.scrollTop = this.inputEl.scrollTop;
+      });
+
       this.inputEl.addEventListener("keydown", (e) => {
-        if (this.currentPrediction && !this.dismissed) {
-          const isEmpty = this.inputEl.value.trim().length === 0;
-          if (e.key === "Tab" && isEmpty) {
-            e.preventDefault();
-            this.accept(this.currentPrediction.primary, "tab");
-            return;
+        // Alt+R regenerates anytime
+        if (e.altKey && e.key.toLowerCase() === "r") {
+          e.preventDefault();
+          this.predict({ temperature: 0.65, force: true, bypassCache: true });
+          return;
+        }
+
+        // Ctrl/Cmd+Z immediately after accepting restores prior draft and resurfaces pill
+        if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z" && this.lastUndoSnapshot) {
+          const snap = this.lastUndoSnapshot;
+          this.lastUndoSnapshot = null;
+          this.lastAcceptedPredicted = null;
+          if (snap.prediction) {
+            this.currentPrediction = snap.prediction;
+            this.dismissed = false;
+            setTimeout(() => {
+              this.inputEl.value = snap.prevValue;
+              this._syncGhost();
+              this.pill.dataset.state = snap.prevValue.trim() ? "quiet" : "ready";
+            }, 0);
           }
-          if (e.key === " " && isEmpty && this.isMobileMode()) {
-            e.preventDefault();
-            this.accept(this.currentPrediction.primary, "space");
-            return;
+          return;
+        }
+
+        if (!this.currentPrediction || this.dismissed || this.isLoading || this.isError) return;
+        const val = this.inputEl.value;
+        const isEmpty = val.trim().length === 0;
+
+        // 0ms inline suffix accept when typing a matching prefix
+        if (e.key === "Tab" && !isEmpty && this.activeSuffixMatch) {
+          e.preventDefault();
+          this.accept(val + this.activeSuffixMatch, "tab_suffix");
+          return;
+        }
+        // Accept next word of inline ghost suffix
+        if (e.altKey && e.key === "ArrowRight" && !isEmpty && this.activeSuffixMatch) {
+          e.preventDefault();
+          const m = this.activeSuffixMatch.match(/^\s*\S+/);
+          if (m) {
+            this._insertTextNative(val + m[0]);
+            this._syncGhost();
           }
-          if (e.key === "Escape") {
-            e.preventDefault();
-            this.dismiss(true);
-            return;
+          return;
+        }
+        // Full accept when empty
+        if (e.key === "Tab" && isEmpty) {
+          e.preventDefault();
+          this.accept(this._activeCandidateText(), "tab");
+          return;
+        }
+        if (e.key === " " && isEmpty && this.isMobileMode()) {
+          e.preventDefault();
+          this.accept(this._activeCandidateText(), "space");
+          return;
+        }
+        // Alt+] / Alt+[ cycles primary -> alt_0 -> alt_1
+        if (e.altKey && (e.key === "]" || e.key === "[")) {
+          e.preventDefault();
+          const list = this._allCandidates();
+          if (list.length > 1) {
+            this.upgradeLocked = true;
+            this.cycleIndex = (this.cycleIndex + (e.key === "]" ? 1 : -1) + list.length) % list.length;
+            this._syncCycleHighlight();
           }
+          return;
+        }
+        // Alt+1 / Alt+2 direct accept alternate
+        if (e.altKey && (e.key === "1" || e.key === "2")) {
+          const alts = this.currentPrediction.alternates || [];
+          const idx = Number(e.key) - 1;
+          if (alts[idx]) {
+            e.preventDefault();
+            this.accept(alts[idx], "alternate");
+          }
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          this.dismiss(true);
         }
       });
 
       this.inputEl.addEventListener("input", () => {
         this._syncGhost();
         if (this.inputEl.value.length > 0 && !this.lastAcceptedPredicted) {
+          this.upgradeLocked = true;
           this.pill.dataset.state = "quiet";
         } else if (this.inputEl.value.length === 0 && this.currentPrediction && !this.dismissed) {
+          this.upgradeLocked = false;
           this.pill.dataset.state = "ready";
         }
+      });
+    }
+
+    _syncCycleHighlight() {
+      const list = this._allCandidates();
+      const active = list[this.cycleIndex] || list[0] || "";
+      this.primaryText.textContent = active;
+      this.altContainer.querySelectorAll(".p4m-alt-chip").forEach((chip, idx) => {
+        chip.classList.toggle("cycled", idx + 1 === this.cycleIndex);
       });
     }
 
     _syncGhost() {
       if (!this.ghostEl) return;
       const val = this.inputEl.value;
-      if (!val && this.currentPrediction && !this.dismissed && !this.isLoading) {
-        this.ghostEl.textContent = this.currentPrediction.primary;
-        this.ghostEl.dataset.visible = "true";
-        this.inputEl.dataset.hasGhost = "true";
-      } else {
-        this.ghostEl.textContent = "";
+      this.activeSuffixMatch = "";
+      // Zero double-echo: NEVER duplicate primary inside textarea when empty!
+      // Reserve inline ghost strictly for 0ms client prefix-match suffix completion.
+      if (!val || !this.currentPrediction || this.dismissed || this.isLoading || this.isError) {
+        this.ghostEl.innerHTML = "";
         this.ghostEl.dataset.visible = "false";
-        this.inputEl.dataset.hasGhost = "false";
+        return;
+      }
+      const valLow = val.toLowerCase();
+      const pool = [...this._allCandidates(), ...this.candidatePool];
+      const match = pool.find((c) => c && c.toLowerCase().startsWith(valLow) && c.length > val.length);
+      if (!match) {
+        this.ghostEl.innerHTML = "";
+        this.ghostEl.dataset.visible = "false";
+        return;
+      }
+      const suffix = match.slice(val.length);
+      this.activeSuffixMatch = suffix;
+      this.ghostEl.innerHTML = "";
+      this.ghostEl.append(
+        el("span", "p4m-ghost-spacer", val),
+        el("span", "p4m-ghost-tail", suffix)
+      );
+      this.ghostEl.scrollTop = this.inputEl.scrollTop;
+      this.ghostEl.dataset.visible = "true";
+    }
+
+    _insertTextNative(text) {
+      this.inputEl.focus();
+      try {
+        this.inputEl.select();
+        const ok = document.execCommand("insertText", false, text);
+        if (!ok) this.inputEl.value = text;
+      } catch {
+        this.inputEl.value = text;
+      }
+      const len = text.length;
+      if (this.inputEl.setSelectionRange) {
+        this.inputEl.setSelectionRange(len, len);
       }
     }
 
@@ -202,27 +362,26 @@
       clearTimeout(this.prefillNoticeTimer);
       this.prefillNoticeTimer = setTimeout(() => {
         this.noticeBar.dataset.state = "hidden";
-      }, 2800);
+      }, 2400);
     }
 
     accept(text, via = "click") {
       if (!text) return;
+      this.lastUndoSnapshot = {
+        prevValue: this.inputEl.value,
+        prediction: this.currentPrediction,
+      };
       this.lastAcceptedPredicted = text;
-      this.inputEl.value = text;
-      this.inputEl.focus();
-      const len = text.length;
-      if (this.inputEl.setSelectionRange) {
-        this.inputEl.setSelectionRange(len, len);
-      }
+      this._insertTextNative(text);
       this.inputEl.dispatchEvent(new Event("input", { bubbles: true }));
       this.pill.dataset.state = "hidden";
       this._syncGhost();
       this.showNotice(
-        via === "tab"
-          ? "Pre-filled via Tab · edit freely, then press Enter"
+        via === "tab" || via === "tab_suffix"
+          ? "Pre-filled via Tab · edit freely"
           : via === "space"
-          ? "Pre-filled via Space · edit freely, then tap Send"
-          : "Pre-filled · edit freely, then press Enter"
+          ? "Pre-filled via Space · edit freely"
+          : "Pre-filled · edit freely"
       );
       this.onPrefill({ text, via, prediction: this.currentPrediction });
     }
@@ -235,15 +394,13 @@
         action = submittedText.trim() === this.lastAcceptedPredicted.trim() ? "accepted" : "accepted_edited";
       }
       this.lastAcceptedPredicted = null;
+      this.lastUndoSnapshot = null;
       this.noticeBar.dataset.state = "hidden";
 
       if (assistantCtx && submittedText.trim()) {
         const msgs = (this.getMessages() || []).filter((m) => m.role === "user");
         const lastMsg = msgs[msgs.length - 1];
-        const priorUsers =
-          lastMsg && lastMsg.content.trim() === submittedText.trim()
-            ? msgs.slice(0, -1)
-            : msgs;
+        const priorUsers = lastMsg && lastMsg.content.trim() === submittedText.trim() ? msgs.slice(0, -1) : msgs;
         const turnNumber = Math.max(2, priorUsers.length + 1);
         const priorUserPrompt = priorUsers.length >= 1 ? priorUsers[priorUsers.length - 1].content.trim() : "";
 
@@ -262,9 +419,7 @@
           }),
         })
           .then((r) => (r.ok ? r.json() : null))
-          .then((data) => {
-            if (data) this.onFeedback({ action, data });
-          })
+          .then((data) => { if (data) this.onFeedback({ action, data }); })
           .catch(() => {});
       }
       this.clear();
@@ -299,8 +454,12 @@
         this.abortController = null;
       }
       this.currentPrediction = null;
+      this.pendingTier1 = null;
+      this.cycleIndex = 0;
       this.isLoading = false;
+      this.isError = false;
       this.dismissed = false;
+      this.refinedBtn.hidden = true;
       this.pill.dataset.state = "hidden";
       this._syncGhost();
     }
@@ -309,21 +468,27 @@
       this._updateKeycapLabel();
     }
 
-    renderPrediction(data) {
+    renderPrediction(data, { isInstantFrame = false } = {}) {
       this.currentPrediction = data;
       this.dismissed = false;
       this.isLoading = false;
+      this.isError = false;
+      this.cycleIndex = 0;
+      this.refinedBtn.hidden = true;
       this._updateKeycapLabel();
+
+      // Retain seen candidates for instant prefix matching
+      this.candidatePool = Array.from(
+        new Set([data.primary, ...(data.alternates || []), ...this.candidatePool])
+      ).slice(0, 12);
 
       this.primaryText.textContent = data.primary;
       this.altContainer.innerHTML = "";
       (data.alternates || []).slice(0, 2).forEach((alt, idx) => {
         const chip = el("button", "p4m-alt-chip");
         chip.type = "button";
-        chip.title = "Pre-fill this alternate follow-up";
-        const num = el("span", "p4m-alt-idx", String(idx + 1));
-        const txt = el("span", "p4m-alt-label", alt);
-        chip.append(num, txt);
+        chip.title = `Alt+${idx + 1} to pre-fill`;
+        chip.append(el("span", "p4m-alt-idx", String(idx + 1)), el("span", "p4m-alt-label", alt));
         chip.addEventListener("click", () => this.accept(alt, "alternate"));
         this.altContainer.appendChild(chip);
       });
@@ -331,16 +496,15 @@
       const tel = data.telemetry || {};
       const ctx = data.context || {};
       const n = ctx.next_turn_number || 2;
-      const turnLabel = ctx.turn_stage_label
-        ? (n <= 2 ? "T2 · Steer" : n === 3 ? "T3 · Verify" : `T${n} · Ship`)
-        : (INTENT_LABELS[data.intent] || "Follow-up");
-      const ms = tel.latency_ms
-        ? tel.latency_ms >= 1000
-          ? `${(tel.latency_ms / 1000).toFixed(1)}s`
-          : `${Math.round(tel.latency_ms)}ms`
-        : "local";
-      const modelShort = tel.model_name || "local LLM";
-      this.metaBadge.textContent = `${turnLabel} · ${modelShort} · ${ms}`;
+      const turnLabel = n <= 2 ? "T2" : n === 3 ? "T3" : `T${n}`;
+      if (tel.tier === "cache") {
+        this.metaBadge.textContent = `${turnLabel} · ${Number(tel.latency_ms || 0).toFixed(1)}ms cache`;
+      } else if (tel.tier === "instant" || isInstantFrame) {
+        this.metaBadge.textContent = `${turnLabel} · ${Math.round(tel.latency_ms || 0)}ms instant`;
+      } else {
+        const kv = tel.cache_hit_ratio ? ` · ${Math.round(tel.cache_hit_ratio * 100)}% KV` : "";
+        this.metaBadge.textContent = `${turnLabel} · ${Math.round(tel.ttfa_ms || 0)}→${Math.round(tel.latency_ms || 0)}ms${kv}`;
+      }
 
       const hasText = this.inputEl.value.trim().length > 0;
       this.pill.dataset.state = hasText ? "quiet" : "ready";
@@ -361,46 +525,100 @@
       }
       const controller = new AbortController();
       this.abortController = controller;
+      this.requestSeq += 1;
+      const mySeq = this.requestSeq;
 
       this.lastAssistantContext = lastAssistant.content;
       this.lastAcceptedPredicted = null;
+      this.pendingTier1 = null;
+      this.currentPrediction = null;
+      this.cycleIndex = 0;
       this.dismissed = false;
+      this.isError = false;
       this.isLoading = true;
+      this.refinedBtn.hidden = true;
       this._updateKeycapLabel();
 
-      this.primaryText.textContent = "Drafting your next reply locally…";
+      this.primaryText.textContent = "Drafting locally…";
       this.altContainer.innerHTML = "";
-      this.metaBadge.textContent = "local LLM · zero API key";
+      this.metaBadge.textContent = "instant";
       this.pill.dataset.state = "loading";
       this._syncGhost();
 
+      const body = JSON.stringify({
+        surface: this.getSurface(),
+        messages,
+        draft_prefix: this.inputEl.value.trim(),
+        profile_id: this.getProfileId(),
+        model_id: this.getModelId(),
+        temperature: opts.temperature ?? 0.25,
+        bypass_cache: Boolean(opts.bypassCache),
+        mode: "hybrid",
+        scope: "workbench",
+        request_seq: mySeq,
+      });
+
       try {
-        const res = await fetch(`${this.apiBase}/api/v1/predict`, {
+        const res = await fetch(`${this.apiBase}/api/v1/predict/stream`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal: controller.signal,
-          body: JSON.stringify({
-            surface: this.getSurface(),
-            messages,
-            draft_prefix: this.inputEl.value.trim(),
-            profile_id: this.getProfileId(),
-            model_id: this.getModelId(),
-            temperature: opts.temperature ?? 0.35,
-          }),
+          body,
         });
-        if (!res.ok) {
+        if (!res.ok || !res.body) {
           throw new Error(`HTTP ${res.status}`);
         }
-        const data = await res.json();
-        if (controller.signal.aborted) return null;
-        this.renderPrediction(data);
-        return data;
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let lastData = null;
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (controller.signal.aborted || mySeq !== this.requestSeq) return null;
+          buffer += decoder.decode(value, { stream: true });
+
+          let splitIdx;
+          while ((splitIdx = buffer.indexOf("\n\n")) !== -1) {
+            const rawEvent = buffer.slice(0, splitIdx);
+            buffer = buffer.slice(splitIdx + 2);
+            let evName = "message";
+            let dataStr = "";
+            for (const line of rawEvent.split("\n")) {
+              if (line.startsWith("event:")) evName = line.slice(6).trim();
+              else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+            }
+            if (!dataStr) continue;
+            let payload;
+            try { payload = JSON.parse(dataStr); } catch { continue; }
+
+            if (evName === "instant") {
+              lastData = payload;
+              this.renderPrediction(payload, { isInstantFrame: true });
+            } else if (evName === "final") {
+              lastData = payload;
+              const isUpgrade = Boolean(this.currentPrediction && this.currentPrediction.primary !== payload.primary && this.currentPrediction.tier !== "llm");
+              if (isUpgrade && (this.upgradeLocked || this.hovered)) {
+                this.pendingTier1 = payload;
+                this.refinedBtn.hidden = false;
+                this.onTelemetry(payload);
+              } else {
+                this.renderPrediction(payload, { isInstantFrame: false });
+              }
+            }
+          }
+        }
+        return lastData;
       } catch (err) {
         if (err && err.name === "AbortError") return null;
         this.isLoading = false;
-        this.primaryText.textContent = "Local engine unavailable — retry";
+        this.isError = true;
+        this.currentPrediction = null;
+        this.primaryText.textContent = "Local engine unavailable — click to retry";
         this.metaBadge.textContent = "offline";
-        this.pill.dataset.state = "ready";
+        this.pill.dataset.state = "error";
         this._syncGhost();
         return null;
       }

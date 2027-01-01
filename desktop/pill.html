@@ -1,143 +1,101 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>prompt4me-overlay</title>
-  <link rel="stylesheet" href="./pill.css" />
-</head>
-<body>
-  <div class="pill-wrap">
-    <div class="pill" id="pill" data-mode="idle" data-theme="light">
-      <div class="shimmer-rail" aria-hidden="true"></div>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>prompt4me-overlay</title>
+    <link rel="stylesheet" href="pill.css" />
+  </head>
+  <body>
+    <div class="stage" id="stage" data-edge="bottom">
+      <div
+        class="instrument"
+        id="pill"
+        data-state="idle"
+        data-theme="light"
+        data-surface="generic"
+        role="region"
+        aria-live="polite"
+        aria-label="prompt4me floating prediction instrument"
+      >
+        <div class="specular-sweep" aria-hidden="true"></div>
 
-      <!-- State 1: Idle Dynamic Capsule -->
-      <div class="idle-row" id="idleRow">
-        <button type="button" class="drag-grip" data-drag-handle title="Drag to move · Double-click to snap top/bottom" aria-label="Move floating pill">
-          <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor" aria-hidden="true">
-            <circle cx="2.5" cy="2.5" r="1.2"/><circle cx="7.5" cy="2.5" r="1.2"/>
-            <circle cx="2.5" cy="7" r="1.2"/><circle cx="7.5" cy="7" r="1.2"/>
-            <circle cx="2.5" cy="11.5" r="1.2"/><circle cx="7.5" cy="11.5" r="1.2"/>
-          </svg>
-        </button>
-
-        <div class="eq-bars eq-idle" aria-hidden="true">
-          <span></span><span></span><span></span><span></span>
-        </div>
-
-        <span class="surface-chip" id="idleSurfaceChip">
-          <span class="surface-icon" id="idleSurfaceIcon"></span>
-          <span id="watchingLabel">Desktop</span>
-        </span>
-
-        <span class="divider-dot" aria-hidden="true"></span>
-
-        <button type="button" class="voice-pill" id="idleVoiceBtn" title="Click to cycle voice persona">
-          <span class="voice-label" id="idleVoiceLabel">@alex</span>
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>
-          </svg>
-        </button>
-
-        <button type="button" class="predict-cta" id="idlePredictBtn" title="Capture & predict (Ctrl+Shift+P)">
-          Predict
-        </button>
-
-        <button type="button" class="icon-btn" id="idleStudioBtn" title="Open Style DNA Studio" aria-label="Open Style DNA Studio">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>
-          </svg>
-        </button>
-      </div>
-
-      <!-- State 2: Thinking / Predicting Capsule -->
-      <div class="thinking-row" id="thinkingRow" aria-live="polite">
-        <div class="eq-bars eq-active" aria-hidden="true">
-          <span></span><span></span><span></span><span></span><span></span>
-        </div>
-        <span class="thinking-text" id="thinkingText">Drafting in @alex…</span>
-        <span class="app-badge" id="thinkingAppBadge">Desktop</span>
-        <span class="telemetry-tag">local</span>
-      </div>
-
-      <!-- State 3: Active Prediction Card -->
-      <div class="active-body" id="activeBody">
-        <div class="meta-row" data-drag-handle>
-          <div class="meta-left">
-            <button type="button" class="drag-grip subtle" data-drag-handle title="Drag to move · Double-click to snap top/bottom" aria-label="Move floating pill">
-              <svg width="9" height="13" viewBox="0 0 10 14" fill="currentColor" aria-hidden="true">
-                <circle cx="2.5" cy="2.5" r="1.2"/><circle cx="7.5" cy="2.5" r="1.2"/>
-                <circle cx="2.5" cy="7" r="1.2"/><circle cx="7.5" cy="7" r="1.2"/>
-                <circle cx="2.5" cy="11.5" r="1.2"/><circle cx="7.5" cy="11.5" r="1.2"/>
-              </svg>
-            </button>
-            <span class="status-dot" aria-hidden="true"></span>
-            <span class="app-badge">
-              <span class="surface-icon" id="activeSurfaceIcon"></span>
-              <span id="appBadge">Antigravity</span>
-            </span>
-            <span class="turn-badge" id="turnBadge">T2 · Steer</span>
+        <!-- Single always-mounted calm header / idle capsule -->
+        <div class="bar" id="dragBar" title="Drag to move · Double-click to snap top/bottom">
+          <div class="bar-left">
+            <span class="dot" id="statusDot"></span>
+            <span class="surface-icon" id="surfaceIcon" aria-hidden="true"></span>
+            <span class="surface-label" id="surfaceLabel">Desktop</span>
+            <span class="sep" aria-hidden="true">·</span>
+            <button type="button" class="voice-link" id="voiceBtn" title="Cycle voice profile">@alex</button>
+            <button type="button" class="onboard-chip" id="onboardBtn" hidden></button>
+            <button type="button" class="refined-chip" id="refinedBtn" hidden title="Apply refined local LLM draft">✦ refined</button>
           </div>
 
-          <div class="meta-right">
-            <button type="button" class="voice-pill" id="activeVoiceBtn" title="Click to switch voice persona">
-              <span class="voice-label" id="activeVoiceLabel">@alex</span>
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>
-              </svg>
-            </button>
-            <span class="telemetry-tag" id="telemetryLabel">local</span>
-            <div class="icon-group">
-              <button type="button" class="icon-btn" id="refreshBtn" title="Regenerate prediction (Ctrl+Shift+P)" aria-label="Regenerate prediction">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
+          <div class="bar-right">
+            <span class="meta-hint" id="metaHint"></span>
+            <div class="idle-actions">
+              <button type="button" class="mini-cta" id="predictBtn" title="Predict now">Predict</button>
+              <button type="button" class="icon-btn" id="idleStudioBtn" title="Open Style DNA Studio" aria-label="Open Studio">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M9.5 2.5l4 4L5.5 14.5H1.5v-4l8-8Z"/>
                 </svg>
               </button>
-              <button type="button" class="icon-btn" id="copyBtn" title="Copy suggestion" aria-label="Copy suggestion">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>
+            </div>
+            <div class="active-actions">
+              <button type="button" class="icon-btn" id="refreshBtn" title="Regenerate" aria-label="Regenerate">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M13 8a5 5 0 1 1-1.46-3.54"/>
+                  <path d="M13 2.5v3h-3"/>
                 </svg>
               </button>
-              <button type="button" class="icon-btn" id="studioBtn" title="Open Style DNA Studio" aria-label="Open Style DNA Studio">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+              <button type="button" class="icon-btn" id="editBtn" title="Quick-edit draft before pasting" aria-label="Edit draft">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M10.5 2.5l3 3L5 14H2v-3l8.5-8.5Z"/>
                 </svg>
               </button>
-              <button type="button" class="icon-btn" id="themeBtn" title="Toggle light / dark theme" aria-label="Toggle theme">
-                <svg id="themeIcon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+              <button type="button" class="icon-btn" id="copyBtn" title="Copy suggestion" aria-label="Copy">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/>
+                  <path d="M10.5 5.5V3.9a1.4 1.4 0 0 0-1.4-1.4H3.9a1.4 1.4 0 0 0-1.4 1.4v5.2a1.4 1.4 0 0 0 1.4 1.4h1.6"/>
                 </svg>
               </button>
-              <button type="button" class="icon-btn" id="dismissBtn" title="Collapse to capsule" aria-label="Collapse pill">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true">
-                  <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+              <button type="button" class="icon-btn" id="themeBtn" title="Toggle light / dark glass" aria-label="Toggle theme">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M13.2 9.9A5.4 5.4 0 1 1 6.1 2.8a4.3 4.3 0 0 0 7.1 7.1Z"/>
+                </svg>
+              </button>
+              <button type="button" class="icon-btn" id="dismissBtn" title="Dismiss" aria-label="Dismiss">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                  <path d="M4 4l8 8M12 4l-8 8"/>
                 </svg>
               </button>
             </div>
           </div>
         </div>
 
-        <div class="main-row">
-          <button type="button" class="primary-btn" id="primaryBtn" title="Inject editable draft into active window (never auto-sends)">
-            <span class="primary-text" id="primaryText">Waiting for AI reply…</span>
-            <span class="keycap-cluster" id="keycapCluster">
-              <kbd>Ctrl</kbd><kbd>⇧</kbd><kbd>Space</kbd>
-            </span>
-          </button>
+        <!-- GPU-smooth CSS Grid drawer (0fr <-> 1fr, zero display:none snap) -->
+        <div class="drawer" id="drawer">
+          <div class="drawer-inner">
+            <div class="hero-wrap">
+              <button type="button" class="hero-action" id="primaryBtn" title="Pre-fill draft (never auto-sends)">
+                <span class="hero-text" id="primaryText"></span>
+                <span class="shortcut-pill" id="shortcutPill"></span>
+              </button>
+              <input type="text" class="inline-edit" id="inlineEdit" hidden autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="alt-rail" id="altsContainer"></div>
+          </div>
         </div>
 
-        <div class="sub-row">
-          <div class="alts" id="altsContainer"></div>
-          <div class="toast" id="toast" hidden>
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="20 6 9 17 4 12"/>
-            </svg>
-            <span id="toastText"></span>
-          </div>
+        <!-- Toast rail outside drawer so visible in ALL states (idle / active / injected / error) -->
+        <div class="toast-rail" id="toastRail" hidden>
+          <span class="toast-text" id="toastText"></span>
+          <button type="button" class="toast-action" id="toastAction" hidden>Undo</button>
         </div>
       </div>
     </div>
-  </div>
-  <script src="./pill.js"></script>
-</body>
+
+    <script src="pill.js"></script>
+  </body>
 </html>

@@ -68,11 +68,13 @@ def wait_for_prediction(page, timeout_ms: int = 25000) -> str:
         """() => {
             const p = document.querySelector('.p4m-pill');
             const t = document.querySelector('.p4m-pill-text');
-            return p && p.dataset.state === 'ready' && t && t.textContent.trim().length > 3 && !t.textContent.includes('Predicting');
+            return p && (p.dataset.state === 'ready' || p.dataset.state === 'refined') && t && t.textContent.trim().length > 3 && !t.textContent.includes('Predicting') && !t.textContent.includes('Drafting');
         }""",
         timeout=timeout_ms,
     )
-    return page.locator(".p4m-pill-text").text_content().strip()
+    # Give Tier-1 KV-warm streaming LLM a beat to upgrade instant prediction so telemetry shows KV hit %
+    page.wait_for_timeout(900)
+    return (page.locator(".p4m-pill-text").text_content() or "").strip()
 
 
 def transcode_webm_to_mp4(src_webm: Path, dst_mp4: Path) -> None:
@@ -169,59 +171,65 @@ def main() -> int:
                 page.goto(BASE_URL, wait_until="networkidle")
                 pred_t2 = wait_for_prediction(page)
                 print(f"  Prompt #2 (Steer): {pred_t2}", flush=True)
-                page.wait_for_timeout(2400)
+                # Open Inspector so Speed Waterfall + KV hit % are showcased clearly
+                page.locator("#toggleInspectorBtn").click()
+                page.wait_for_timeout(1400)
                 page.screenshot(path=str(ARTIFACT_DIR / "01_antigravity_prediction.png"))
 
                 # Press Tab inside empty composer (never auto-sends!), add quick tweak, send -> Turn #3
                 page.locator("#promptInput").click()
-                page.wait_for_timeout(500)
+                page.wait_for_timeout(400)
                 page.keyboard.press("Tab")
-                page.wait_for_timeout(900)
-                page.keyboard.type(" + flat", delay=60)
-                page.wait_for_timeout(600)
-                page.keyboard.press("Enter")
                 page.wait_for_timeout(700)
+                page.keyboard.type(" + flat", delay=55)
+                page.wait_for_timeout(500)
+                page.keyboard.press("Enter")
+                page.wait_for_timeout(600)
                 pred_t3 = wait_for_prediction(page)
                 print(f"  Prompt #3 (Verify): {pred_t3}", flush=True)
-                page.wait_for_timeout(2400)
+                page.wait_for_timeout(1600)
 
                 # Accept Turn #3 -> Turn #4 (Ship)
                 page.locator("#promptInput").click()
                 page.keyboard.press("Tab")
-                page.wait_for_timeout(800)
+                page.wait_for_timeout(600)
                 page.keyboard.press("Enter")
-                page.wait_for_timeout(700)
+                page.wait_for_timeout(600)
                 pred_t4 = wait_for_prediction(page)
                 print(f"  Prompt #4 (Ship): {pred_t4}", flush=True)
-                page.wait_for_timeout(2200)
+                page.wait_for_timeout(1400)
 
                 # Open Deep 8-Turn Auth Migration thread to showcase rolling context compression
                 page.locator("#threadList button").nth(3).click()
                 page.wait_for_timeout(400)
                 pred_t5 = wait_for_prediction(page)
                 print(f"  8-Turn Auth (Prompt #5): {pred_t5}", flush=True)
-                page.wait_for_timeout(2600)
+                page.wait_for_timeout(1800)
                 page.screenshot(path=str(ARTIFACT_DIR / "01b_multiturn_context.png"))
 
-                # --- Scene 2: Zero-API Style DNA Studio ---
-                print("[demo] Scene 2: Style DNA Studio (Copy-Paste Meta-Prompt + Sample Claude Reply)", flush=True)
+                # --- Scene 2: Master-Detail Style DNA Studio (Local Agents + Style Extractor) ---
+                print("[demo] Scene 2: Style Studio (Local Agents + Style Extractor + Import)", flush=True)
                 page.locator("#openStudioBtn").click()
-                page.wait_for_timeout(2200)
+                page.wait_for_timeout(1000)
+                page.screenshot(path=str(ARTIFACT_DIR / "05_harvest_web_sync.png"))
+
+                page.locator("#tabBtnDna").click()
+                page.wait_for_timeout(600)
                 page.locator("#loadSampleDnaBtn").click()
-                page.wait_for_timeout(1200)
+                page.wait_for_timeout(900)
                 page.screenshot(path=str(ARTIFACT_DIR / "02_style_dna_studio.png"))
                 page.locator("#applyDnaBtn").click()
-                page.wait_for_timeout(1800)
+                page.wait_for_timeout(1200)
 
                 # Briefly flash Import Local History tab
                 page.locator("#tabBtnImport").click()
-                page.wait_for_timeout(900)
-                page.locator("#loadSampleHistoryBtn").click()
-                page.wait_for_timeout(800)
-                page.locator("#runImportBtn").click()
-                page.wait_for_timeout(1800)
-                page.locator("#closeStudioBtn").click()
                 page.wait_for_timeout(700)
+                page.locator("#loadSampleHistoryBtn").click()
+                page.wait_for_timeout(600)
+                page.locator("#runImportBtn").click()
+                page.wait_for_timeout(1200)
+                page.locator("#closeStudioBtn").click()
+                page.wait_for_timeout(600)
 
                 # Switch to Maya · Staff Reviewer to show dramatic voice shift on same thread
                 print("[demo] Scene 3: Persona shift -> Maya · Staff Reviewer", flush=True)
@@ -231,7 +239,7 @@ def main() -> int:
                 page.wait_for_timeout(400)
                 pred_maya = wait_for_prediction(page)
                 print(f"  Maya prediction: {pred_maya}", flush=True)
-                page.wait_for_timeout(2800)
+                page.wait_for_timeout(1800)
                 page.screenshot(path=str(ARTIFACT_DIR / "03_persona_shift.png"))
 
                 # --- Scene 4: Multi-Surface Switch + Ultra-Light Mobile Model ---
@@ -239,14 +247,16 @@ def main() -> int:
                 page.locator("#surfaceBtnChatgpt").click()
                 page.wait_for_timeout(400)
                 wait_for_prediction(page)
-                page.wait_for_timeout(2000)
+                page.wait_for_timeout(1200)
 
                 page.locator("#surfaceBtnTerminal").click()
                 page.locator("#threadList button").nth(2).click()
                 pred_term = wait_for_prediction(page)
                 print(f"  Terminal prediction: {pred_term}", flush=True)
-                page.wait_for_timeout(2200)
+                page.wait_for_timeout(1400)
 
+                # Collapse inspector for clean mobile preview shot
+                page.locator("#closeInspectorBtn").click()
                 # Hot-swap to SmolLM2 360M (258 MB) & switch to Mobile surface
                 page.locator("#modelSelect").select_option("smollm2-360m")
                 page.wait_for_function(
@@ -256,12 +266,12 @@ def main() -> int:
                 page.locator("#surfaceBtnMobile").click()
                 pred_mobile = wait_for_prediction(page)
                 print(f"  Mobile SmolLM2 prediction: {pred_mobile}", flush=True)
-                page.wait_for_timeout(2600)
+                page.wait_for_timeout(1600)
                 page.screenshot(path=str(ARTIFACT_DIR / "04_surfaces_mobile.png"))
 
                 # Tap pill on mobile to pre-fill
                 page.locator(".p4m-pill-primary").click()
-                page.wait_for_timeout(2000)
+                page.wait_for_timeout(1200)
 
                 video_path = Path(page.video.path())
                 context.close()

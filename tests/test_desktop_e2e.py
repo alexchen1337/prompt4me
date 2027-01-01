@@ -319,10 +319,15 @@ def test_electron_command_and_windows_surface_classification(tmp_path, monkeypat
     bin_path.write_text("", encoding="utf-8")
     assert cli._resolve_electron_command(desk) == [str(bin_path), str(desk)]
 
-    # Fallback resolves npm.cmd / npm via shutil.which
+    # Missing node_modules/electron fails fast with an actionable install error
     empty_desk = tmp_path / "desktop_empty"
     empty_desk.mkdir()
     monkeypatch.setattr("shutil.which", lambda name: r"C:\Program Files\nodejs\npm.cmd" if name in ("npm.cmd", "npm") else None)
+    with pytest.raises(FileNotFoundError, match="npm install"):
+        cli._resolve_electron_command(empty_desk)
+
+    # Fallback resolves npm.cmd / npm via shutil.which when electron package exists without dist binary
+    (empty_desk / "node_modules" / "electron").mkdir(parents=True)
     assert cli._resolve_electron_command(empty_desk) == [r"C:\Program Files\nodejs\npm.cmd", "start"]
 
     # Windows executable stem classification
